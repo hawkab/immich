@@ -52,7 +52,7 @@
         {$t('admin.media_encryption_coverage')}
       {/if}
     </p>
-    {#if status.managedFiles && status.encryptedFiles !== undefined}
+    {#if status.phase === 'complete' && status.managedFiles && status.encryptedFiles !== undefined}
       <p class="text-sm text-immich-fg/70 dark:text-immich-dark-fg/70">
         {$t('admin.media_encryption_protected_files', {
           values: {
