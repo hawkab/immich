@@ -1,10 +1,12 @@
 """Read the Immich storage catalog through a read-only PostgreSQL session."""
 
 import json
+import os
 from pathlib import Path
+import stat
 import subprocess
 
-from fscrypt_store import policy
+from fscrypt_store import descriptor_policy
 from media_rules import Asset, apply_overrides, include_motion, wanted_paths
 
 
@@ -34,6 +36,11 @@ def snapshot(database: str) -> dict:
 
 
 def relative_path(value: str) -> str:
+    if value.startswith('/data/'):
+        suffix = value[6:]
+        parts = suffix.split('/')
+        if len(parts) >= 2 and not any(part in ('', '.', '..') for part in parts):
+            return suffix
     path = Path(value)
     if path.parts[:2] != ('/', 'data') or '..' in path.parts or len(path.parts) < 4:
         raise ValueError('Managed media path lies outside the Immich /data mount')
@@ -59,13 +66,23 @@ def inspect_paths(root, wanted, key_policy):
     checked = 0
     encrypted_files = 0
     missing = 0
+    verified_parents = set()
     for path, encrypted in wanted.items():
         source = root / path
         try:
-            if source.resolve(strict=True) != source:
-                raise PermissionError('Unexpected symbolic link in managed photo storage')
-            info = source.stat()
-            actual = policy(source)
+            parent = source.parent
+            if parent not in verified_parents:
+                if parent.resolve(strict=True) != parent:
+                    raise PermissionError('Unexpected symbolic link in managed photo storage')
+                verified_parents.add(parent)
+            fd = os.open(source, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK | os.O_CLOEXEC)
+            try:
+                info = os.fstat(fd)
+                if not stat.S_ISREG(info.st_mode):
+                    continue
+                actual = descriptor_policy(fd)
+            finally:
+                os.close(fd)
         except FileNotFoundError:
             missing += 1
             continue
@@ -94,8 +111,10 @@ def plan(root, database, rule, key_policy, overrides=None):
     for name in data['persons']:
         wanted[relative_path(name)] = rule['enabled']
     for directory in ('upload', 'library', 'thumbs', 'encoded-video', 'profile', 'backups', '.imports'):
-        for path in (root / directory).rglob('*'):
-            if path.name != '.immich' and path.is_file():
-                wanted.setdefault(str(path.relative_to(root)), rule['enabled'])
+        for folder, _, names in os.walk(root / directory):
+            relative = os.path.relpath(folder, root)
+            for name in names:
+                if name != '.immich':
+                    wanted.setdefault(relative + '/' + name, rule['enabled'])
     changes, coverage = inspect_paths(root, wanted, key_policy)
     return changes, {**coverage, 'externalAssets': data['external']}

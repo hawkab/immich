@@ -1,11 +1,12 @@
 import json
+import os
 from pathlib import Path
 import tempfile
 import unittest
 from unittest.mock import patch
 
-from fscrypt_store import digest
-from media_rewrite import MediaRewriter, managed_path
+from fscrypt_store import digest, identity
+from media_rewrite import LegacyMediaRewriter, MediaBatch, atomic_json, managed_path
 from media_rules import Asset, DEFAULT_RULE, apply_overrides, estimate, include_motion, select, validate_rule, wanted_paths
 from worker import Worker
 
@@ -67,24 +68,34 @@ class RewriteTests(unittest.TestCase):
             return result
         self.enterContext(patch('media_rewrite.stage_copy', side_effect=copy))
         self.enterContext(patch('media_rewrite.policy', side_effect=lambda p: self.policy_by_inode.get(p.stat().st_ino)))
-        self.worker = MediaRewriter(self.root, self.plain, self.crypt, self.journal, b'key')
+        self.worker = LegacyMediaRewriter(self.root, self.plain, self.crypt, self.journal, b'key')
+
+    def record_legacy(self, encrypted):
+        candidate = (self.crypt if encrypted else self.plain) / 'candidate'
+        candidate.write_bytes(self.file.read_bytes())
+        if encrypted:
+            self.policy_by_inode[candidate.stat().st_ino] = b'key'
+        atomic_json(self.journal, {'name': self.file.name, 'encrypted': encrypted,
+                                   'source': identity(self.file.stat()), 'candidate': identity(candidate.stat()),
+                                   'sha256': digest(self.file)})
 
     def test_recover_after_preparation_and_reverse_without_changing_canonical_path(self):
-        self.worker.prepare(self.file.name, True)
+        self.record_legacy(True)
         self.assertEqual(self.file.stat().st_ino, self.original_inode)
         self.worker.resume()
         self.assertEqual(self.file.read_bytes(), b'photo fixture')
         self.assertNotEqual(self.file.stat().st_ino, self.original_inode)
         self.assertFalse(self.journal.exists())
-        self.worker.switch(self.worker.prepare(self.file.name, False))
+        self.record_legacy(False)
+        self.worker.resume()
         self.assertEqual(self.file.read_bytes(), b'photo fixture')
         self.assertNotIn(self.file.stat().st_ino, self.policy_by_inode)
         self.assertEqual(list(self.plain.iterdir()), [])
 
     def test_readback_failure_restores_predecessor_and_keeps_journal(self):
-        proof = self.worker.prepare(self.file.name, True)
-        with patch('media_rewrite.digest', side_effect=[digest(self.file), digest(self.file), 'changed']):
-            with self.assertRaises(IOError): self.worker.switch(proof)
+        self.record_legacy(True)
+        with patch('media_rewrite.digest', side_effect=[digest(self.file), 'changed']):
+            with self.assertRaises(IOError): self.worker.resume()
         self.assertEqual(self.file.stat().st_ino, self.original_inode)
         self.assertTrue(self.journal.exists())
 
@@ -92,6 +103,47 @@ class RewriteTests(unittest.TestCase):
         (self.root / 'link').symlink_to(self.file)
         for name in ('link', '../escaped', '/etc/hosts'):
             with self.assertRaises(PermissionError): managed_path(self.root, name)
+
+    def prepare_batch(self):
+        batch = MediaBatch(self.root, self.plain, self.crypt, self.journal, b'key')
+        entry = batch.prepare(0, (self.file.name, True, self.file.stat().st_size, 0))
+        batch.record([entry])
+        return batch, entry
+
+    def test_batch_recovers_after_exchange_and_rechecks_canonical_bytes(self):
+        batch, entry = self.prepare_batch()
+        self.assertTrue(batch.publish(entry, False))
+        self.assertTrue(batch.journal.exists())
+        self.assertEqual((self.plain / '0').stat().st_ino, self.original_inode)
+        self.assertTrue(batch.publish(entry, True))
+        batch.finish([entry], [True])
+        batch.close()
+        self.assertFalse(batch.journal.exists())
+        self.assertEqual(self.file.read_bytes(), b'photo fixture')
+
+    def test_batch_preserves_a_writer_update_even_if_mtime_is_restored(self):
+        batch, entry = self.prepare_batch()
+        previous = self.file.stat()
+        self.file.write_bytes(b'other fixture')
+        os.utime(self.file, ns=(previous.st_atime_ns, previous.st_mtime_ns))
+        self.assertFalse(batch.publish(entry, False))
+        batch.finish([entry], [False])
+        batch.close()
+        self.assertEqual(self.file.read_bytes(), b'other fixture')
+
+    def test_a_corrupted_candidate_is_rolled_back_before_writers_resume(self):
+        batch, entry = self.prepare_batch()
+        alternate = batch.plain / '0'
+        info = alternate.stat()
+        alternate.write_bytes(b'other fixture')
+        os.utime(alternate, ns=(info.st_atime_ns, info.st_mtime_ns))
+        with self.assertRaises(OSError):
+            batch.publish(entry, False)
+        self.assertEqual(self.file.stat().st_ino, self.original_inode)
+        self.assertEqual(self.file.read_bytes(), b'photo fixture')
+        self.assertFalse(batch.publish(entry, True))
+        batch.finish([entry], [False])
+        batch.close()
 
 
 class WorkerSelectionTests(unittest.TestCase):

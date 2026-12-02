@@ -1,19 +1,21 @@
 """Schedule and reconcile the media encryption policy against the Immich catalog."""
 
+from concurrent.futures import ThreadPoolExecutor, wait
 from contextlib import contextmanager
 from datetime import datetime, timedelta, timezone
 import fcntl
 import json
 import os
 from pathlib import Path
+import re
 import subprocess
 import threading
 import uuid
 
 from catalog import catalog, inspect_selection, plan, scoped_ids
 from fscrypt_store import SourceChanged, policy
-from media_rewrite import MediaRewriter, atomic_json
-from media_rules import BATCH_BYTES, BATCH_FILES, DEFAULT_RULE, apply_overrides, estimate, validate_rule
+from media_rewrite import LegacyMediaRewriter, MediaBatch, atomic_json
+from media_rules import DEFAULT_RULE, apply_overrides, batches, estimate, validate_rule
 from recover import release_pause
 
 
@@ -27,6 +29,12 @@ def now():
 
 def docker(*args):
     return subprocess.check_output(['docker', *args], text=True).strip()
+
+
+def parallel(pool, operation, arguments):
+    futures = [pool.submit(operation, *args) for args in arguments]
+    wait(futures)
+    return [task.result() for task in futures]
 
 
 class Worker:
@@ -45,6 +53,7 @@ class Worker:
         self.pause_intent = vault / 'pause.json'
         self.wake = threading.Event()
         self.lock = threading.RLock()
+        self.jobs = int(os.environ.get('IMMICH_MEDIA_ENCRYPTION_JOBS', len(os.sched_getaffinity(0))))
         if not self.config.exists():
             self.schedule(DEFAULT_RULE)
 
@@ -127,36 +136,49 @@ class Worker:
             self.save({**config, 'assetOverrides': updated, 'ruleScheduledAt': rule_time.isoformat()}, scheduled_at)
             return {'scheduledAt': scheduled_at}
 
-    def container(self, ident):
-        state = json.loads(docker('inspect', '--format', '{{json .State}}', ident))
-        return state
-
     @contextmanager
     def hold_writers(self):
-        ident = docker('inspect', '--format', '{{.Id}}', self.server)
-        state = self.container(ident)
+        ident, details = docker('inspect', '--format', '{{.Id}} {{json .State}}', self.server).split(' ', 1)
+        state = json.loads(details)
         if not state['Running'] or state['Paused']:
             raise RuntimeError('The Immich server is stopped or paused by another operation')
         atomic_json(self.pause_intent, {'container': ident})
+        paused = False
         try:
             docker('pause', ident)
+            paused = True
             yield
         finally:
-            release_pause(self.vault)
+            if paused:
+                docker('unpause', ident)
+                self.pause_intent.unlink()
+            else:
+                release_pause(self.vault)
 
     def rewriter(self, item: str):
         plain = self.stage / item
         crypt = self.protected / item
         plain.mkdir(mode=0o700, exist_ok=True)
         crypt.mkdir(mode=0o700, exist_ok=True)
-        return MediaRewriter(self.root, plain, crypt, self.vault / (item + '.transaction'), self.key_policy)
+        return LegacyMediaRewriter(self.root, plain, crypt, self.vault / (item + '.transaction'), self.key_policy)
 
     def clean_slot(self, cursor):
         if not cursor.journal.exists():
             cursor.plain_stage.rmdir()
             cursor.crypt_stage.rmdir()
 
-    def reconcile_pending(self):
+    def batch(self, item):
+        return MediaBatch(self.root, self.stage / item, self.protected / item,
+                          self.vault / (item + '.batch.json'), self.key_policy)
+
+    def finish_batch(self, pending, entries, pool, recover=False):
+        with self.hold_writers():
+            returned = parallel(pool, pending.publish, ((entry, recover) for entry in entries))
+            pending.finish(entries, returned)
+        pending.close()
+        return returned
+
+    def reconcile_pending(self, pool):
         prepared = sorted(self.vault.glob('*.transaction'))
         if prepared:
             with self.hold_writers():
@@ -164,54 +186,65 @@ class Worker:
                     cursor = self.rewriter(journal.stem)
                     cursor.resume()
                     self.clean_slot(cursor)
+        for journal in sorted(self.vault.glob('batch-*.batch.json')):
+            pending = self.batch(journal.name.removesuffix('.batch.json'))
+            self.finish_batch(pending, json.loads(journal.read_text()), pool, recover=True)
+        for parent in (self.stage, self.protected):
+            for name in parent.iterdir():
+                if re.fullmatch(r'batch-[0-9a-f]{32}', name.name):
+                    self.batch(name.name).discard_unrecorded()
+
+    @staticmethod
+    def prepare_one(pending, slot, change):
+        try:
+            return pending.prepare(slot, change)
+        except (SourceChanged, FileNotFoundError):
+            return None
+
+    def apply_batch(self, group, pool, revision):
+        pending = self.batch('batch-' + uuid.uuid4().hex)
+        try:
+            pending.create()
+            prepared = parallel(pool, self.prepare_one,
+                                ((pending, index, change) for index, change in enumerate(group)))
+            if self.configuration()['revision'] != revision:
+                return 0, 0
+            entries = [entry for entry in prepared if entry is not None]
+            if not entries:
+                return 0, 0
+            pending.record(entries)
+            returned = self.finish_batch(pending, entries, pool)
+            return sum(returned), sum(entry['bytes'] for entry, valid in zip(entries, returned) if valid)
+        finally:
+            pending.discard_unrecorded()
 
     def convert(self, config):
-        self.reconcile_pending()
+        release_pause(self.vault)
+        with ThreadPoolExecutor(max_workers=self.jobs, thread_name_prefix='media-encryption') as pool:
+            self.reconcile_pending(pool)
+            self.convert_with_pool(config, pool)
+
+    def convert_with_pool(self, config, pool):
         overrides = config.get('assetOverrides', {})
         changes, coverage = plan(self.root, self.database, config['rule'], self.key_policy, overrides)
         status = {'revision': config['revision'], 'phase': 'running', 'completedFiles': 0,
                   'completedBytes': 0, 'totalFiles': len(changes), 'totalBytes': sum(row[2] for row in changes),
                   'startedAt': now().isoformat(), **coverage}
+        if not changes:
+            if self.configuration()['revision'] == config['revision']:
+                atomic_json(self.report, {**status, 'phase': 'complete', 'remainingFiles': 0,
+                                          'verifiedAt': now().isoformat()})
+            return
         atomic_json(self.report, status)
-        pending = []
-        batch_bytes = 0
-
-        def apply_pending():
-            if not pending:
-                return
-            with self.hold_writers():
-                for rewriter, operation, size in pending:
-                    try:
-                        rewriter.switch(operation)
-                        status['completedFiles'] += 1
-                        status['completedBytes'] += size
-                    except SourceChanged:
-                        status['changedDuringCopy'] = status.get('changedDuringCopy', 0) + 1
-                    finally:
-                        self.clean_slot(rewriter)
-            pending.clear()
-            atomic_json(self.report, status)
-
-        for name, encrypted, size, _ in changes:
-            if self.status()['revision'] != config['revision']:
+        for group in batches(changes):
+            if self.configuration()['revision'] != config['revision']:
                 break
-            cursor = self.rewriter(uuid.uuid4().hex)
-            try:
-                operation = cursor.prepare(name, encrypted)
-            except (SourceChanged, FileNotFoundError):
-                status['changedDuringCopy'] = status.get('changedDuringCopy', 0) + 1
-                self.clean_slot(cursor)
-                continue
-            if operation:
-                pending.append((cursor, operation, size))
-                batch_bytes += size
-            else:
-                self.clean_slot(cursor)
-            if batch_bytes >= BATCH_BYTES or len(pending) >= BATCH_FILES:
-                apply_pending()
-                batch_bytes = 0
-        apply_pending()
-        if self.status()['revision'] != config['revision']:
+            completed, size = self.apply_batch(group, pool, config['revision'])
+            status['completedFiles'] += completed
+            status['completedBytes'] += size
+            status['changedDuringCopy'] = status.get('changedDuringCopy', 0) + len(group) - completed
+            atomic_json(self.report, status)
+        if self.configuration()['revision'] != config['revision']:
             return
         remaining, coverage = plan(self.root, self.database, config['rule'], self.key_policy, overrides)
         status.update(coverage, phase='scheduled' if remaining else 'complete',
