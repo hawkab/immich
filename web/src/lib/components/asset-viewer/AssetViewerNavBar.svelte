@@ -1,6 +1,7 @@
 <script lang="ts">
   import ActionMenuItem from '#lib/components/ActionMenuItem.svelte';
   import LoadingDots from '#lib/components/LoadingDots.svelte';
+  import AssetMediaEncryption from '#lib/components/asset-viewer/AssetMediaEncryption.svelte';
   import VideoCompression from '#lib/components/asset-viewer/VideoCompression.svelte';
   import ArchiveAction from '#lib/components/asset-viewer/actions/ArchiveAction.svelte';
   import DeleteAction from '#lib/components/asset-viewer/actions/DeleteAction.svelte';
@@ -119,6 +120,9 @@
     <ActionButton action={Actions.Favorite} />
     <ActionButton action={Actions.Unfavorite} />
     <ActionButton action={Actions.Edit} />
+    {#if !sharedLink && (isOwner || asset.canEdit === true) && !asset.isTrashed && !asset.libraryId}
+      {#key asset.id}<AssetMediaEncryption assetIds={[asset.id]} />{/key}
+    {/if}
     {#if (isOwner || asset.canEdit === true) && asset.type === AssetTypeEnum.Video && !asset.isTrashed && !asset.libraryId}
       <VideoCompression {asset} />
     {/if}

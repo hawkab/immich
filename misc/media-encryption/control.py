@@ -8,6 +8,7 @@ from pathlib import Path
 import socketserver
 import threading
 
+from media_rules import uuids
 from worker import Worker
 
 
@@ -38,7 +39,7 @@ class Handler(BaseHTTPRequestHandler):
         self.respond(200, self.server.worker.status())
 
     def do_POST(self):
-        if self.path not in ('/preview', '/schedule', '/start'):
+        if self.path not in ('/preview', '/schedule', '/start', '/assets/status', '/assets/preview', '/assets/schedule'):
             self.respond(404, {'error': 'Unknown endpoint'})
             return
         try:
@@ -52,8 +53,11 @@ class Handler(BaseHTTPRequestHandler):
                 size = int(self.headers['Content-Length'])
                 if size < 1:
                     raise ValueError('Expected a rule')
-                rule = json.loads(self.rfile.read(size))
-                output = self.server.worker.preview(rule) if self.path == '/preview' else self.server.worker.schedule(rule)
+                body = json.loads(self.rfile.read(size))
+                if self.path.startswith('/assets/'):
+                    output = self.handle_assets(body)
+                else:
+                    output = self.server.worker.preview(body) if self.path == '/preview' else self.server.worker.schedule(body)
         except (ValueError, KeyError) as error:
             self.respond(400, {'error': str(error)})
             return
@@ -62,6 +66,19 @@ class Handler(BaseHTTPRequestHandler):
             self.respond(503, {'error': 'Could not read the library state'})
             return
         self.respond(200, output)
+
+    def handle_assets(self, body):
+        ids = uuids(body['assetIds'])
+        if self.path == '/assets/status':
+            return self.server.worker.inspect_assets(ids)
+        mode = body['mode']
+        if mode not in ('encrypted', 'plaintext', 'inherit'):
+            raise ValueError('Invalid media encryption preference')
+        if self.path == '/assets/preview':
+            return self.server.worker.inspect_assets(ids, mode)
+        if type(body['immediate']) is not bool:
+            raise ValueError('Expected boolean start option')
+        return self.server.worker.schedule_assets(ids, mode, body['immediate'])
 
 
 def main():

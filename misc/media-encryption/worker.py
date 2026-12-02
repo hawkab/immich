@@ -10,10 +10,10 @@ import subprocess
 import threading
 import uuid
 
-from catalog import plan
+from catalog import catalog, inspect_selection, plan, scoped_ids
 from fscrypt_store import SourceChanged, policy
 from media_rewrite import MediaRewriter, atomic_json
-from media_rules import BATCH_BYTES, BATCH_FILES, DEFAULT_RULE, estimate, validate_rule
+from media_rules import BATCH_BYTES, BATCH_FILES, DEFAULT_RULE, apply_overrides, estimate, validate_rule
 from recover import release_pause
 
 
@@ -51,25 +51,81 @@ class Worker:
     def schedule(self, rule, *, immediate=False):
         normalized = validate_rule(rule)
         with self.lock:
-            revision = {'rule': normalized, 'revision': str(uuid.uuid4()),
-                        'scheduledAt': (now() if immediate else now() + SCHEDULE_DELAY).isoformat()}
-            atomic_json(self.config, revision)
-            self.wake.set()
-            return revision
+            scheduled_at = self.start_time(immediate).isoformat()
+            saved = self.configuration() if self.config.exists() else {}
+            return self.save({**saved, 'rule': normalized, 'ruleScheduledAt': scheduled_at}, scheduled_at)
+
+    def configuration(self):
+        return json.loads(self.config.read_text())
+
+    @staticmethod
+    def start_time(immediate):
+        return now() if immediate else now() + SCHEDULE_DELAY
+
+    @staticmethod
+    def public_config(config):
+        return {**{key: config[key] for key in ('rule', 'revision', 'scheduledAt')},
+                'assetOverrideCount': len(config.get('assetOverrides', {}))}
+
+    def save(self, config, scheduled_at):
+        updated = {**config, 'revision': str(uuid.uuid4()), 'scheduledAt': scheduled_at}
+        atomic_json(self.config, updated)
+        self.wake.set()
+        return self.public_config(updated)
 
     def status(self):
         with self.lock:
-            config = json.loads(self.config.read_text())
+            config = self.configuration()
             value = json.loads(self.report.read_text()) if self.report.exists() else {}
             if value.get('revision') != config['revision']:
                 value = {'phase': 'scheduled', 'completedFiles': 0, 'completedBytes': 0}
-            return {**value, **config}
+            return {**value, **self.public_config(config)}
 
     def preview(self, rule):
         normalized = validate_rule(rule)
-        changes, coverage = plan(self.root, self.database, normalized, self.key_policy)
+        overrides = self.configuration().get('assetOverrides', {})
+        changes, coverage = plan(self.root, self.database, normalized, self.key_policy, overrides)
         space = os.statvfs(self.root)
         return {**coverage, **estimate(changes, space.f_frsize), 'freeBytes': space.f_bavail * space.f_frsize}
+
+    def inspect_assets(self, ids, mode=None):
+        with self.lock:
+            config = self.configuration()
+            state = self.status()
+        overrides = config.get('assetOverrides', {})
+        changes, coverage = inspect_selection(self.root, self.database, config['rule'], self.key_policy,
+                                              overrides, ids, mode)
+        scheduled_at = datetime.fromisoformat(config['scheduledAt'])
+        phase = 'complete' if not changes else 'scheduled' if scheduled_at > now() else 'running'
+        if coverage['missingFiles'] or (changes and state['phase'] == 'error'):
+            phase = 'error'
+        modes = {overrides.get(ident) for ident in ids}
+        desired = None
+        if len(modes) == 1:
+            desired = {True: 'encrypted', False: 'plaintext', None: 'inherit'}[modes.pop()]
+        return {**coverage, **estimate(changes, os.statvfs(self.root).f_frsize),
+                'available': config['rule']['enabled'], 'phase': phase, 'scheduledAt': config['scheduledAt'],
+                'remainingFiles': len(changes), 'mode': desired}
+
+    def schedule_assets(self, ids, mode, immediate):
+        _, assets = catalog(self.database)
+        scope = scoped_ids(ids, assets)
+        with self.lock:
+            config = self.configuration()
+            if not config['rule']['enabled']:
+                raise ValueError('Media encryption is disabled on this server')
+            current = config.get('assetOverrides', {})
+            updated = apply_overrides(current, scope, mode)
+            if current == updated and not immediate:
+                return {'scheduledAt': config['scheduledAt']}
+            rule_time = datetime.fromisoformat(config.get('ruleScheduledAt', config['scheduledAt']))
+            planned = self.start_time(immediate)
+            existing = datetime.fromisoformat(config['scheduledAt'])
+            if self.status()['phase'] == 'scheduled' and existing > now():
+                planned = min(planned, existing)
+            scheduled_at = max(planned, rule_time).isoformat()
+            self.save({**config, 'assetOverrides': updated, 'ruleScheduledAt': rule_time.isoformat()}, scheduled_at)
+            return {'scheduledAt': scheduled_at}
 
     def container(self, ident):
         state = json.loads(docker('inspect', '--format', '{{json .State}}', ident))
@@ -111,7 +167,8 @@ class Worker:
 
     def convert(self, config):
         self.reconcile_pending()
-        changes, coverage = plan(self.root, self.database, config['rule'], self.key_policy)
+        overrides = config.get('assetOverrides', {})
+        changes, coverage = plan(self.root, self.database, config['rule'], self.key_policy, overrides)
         status = {'revision': config['revision'], 'phase': 'running', 'completedFiles': 0,
                   'completedBytes': 0, 'totalFiles': len(changes), 'totalBytes': sum(row[2] for row in changes),
                   'startedAt': now().isoformat(), **coverage}
@@ -156,7 +213,7 @@ class Worker:
         apply_pending()
         if self.status()['revision'] != config['revision']:
             return
-        remaining, coverage = plan(self.root, self.database, config['rule'], self.key_policy)
+        remaining, coverage = plan(self.root, self.database, config['rule'], self.key_policy, overrides)
         status.update(coverage, phase='scheduled' if remaining else 'complete',
                       remainingFiles=len(remaining), verifiedAt=now().isoformat())
         atomic_json(self.report, status)
@@ -169,7 +226,7 @@ class Worker:
             last_revision = None
             while True:
                 self.wake.clear()
-                current = self.status()
+                current = self.configuration()
                 changed = current['revision'] != last_revision
                 due_at = datetime.fromisoformat(current['scheduledAt']) if changed else next_scan
                 if due_at > now():

@@ -56,19 +56,34 @@ def select(rule, assets, memberships):
         selected.update(asset.id for asset in assets if
                         (not rule['from'] or asset.date >= rule['from']) and
                         (not rule['to'] or asset.date <= rule['to']))
-    paired = {asset.id: asset.video for asset in assets if asset.video}
-    for still, video in paired.items():
-        if still in selected or video in selected:
-            selected.update((still, video))
-    return selected
+    return include_motion(selected, assets)
 
 
-def wanted_paths(rule, assets, memberships):
+def include_motion(selected, assets):
+    expanded = set(selected)
+    for asset in assets:
+        if asset.video and (asset.id in selected or asset.video in selected):
+            expanded.update((asset.id, asset.video))
+    return expanded
+
+
+def apply_overrides(current, ids, mode):
+    updated = current.copy()
+    for ident in ids:
+        if mode == 'inherit':
+            updated.pop(ident, None)
+        else:
+            updated[ident] = mode == 'encrypted'
+    return updated
+
+
+def wanted_paths(rule, assets, memberships, overrides=None):
     selected = select(rule, assets, memberships)
+    overrides = overrides if rule['enabled'] and overrides else {}
     wanted = {}
     for asset in assets:
         for path in asset.paths:
-            wanted[path] = wanted.get(path, False) or asset.id in selected
+            wanted[path] = wanted.get(path, False) or overrides.get(asset.id, asset.id in selected)
     return wanted
 
 

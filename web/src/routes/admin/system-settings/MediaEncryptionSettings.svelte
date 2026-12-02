@@ -20,6 +20,7 @@
     totalFiles?: number;
     missingFiles?: number;
     externalAssets?: number;
+    assetOverrideCount?: number;
   };
   type Estimate = {
     encryptFiles: number;
@@ -148,6 +149,11 @@
       <input type="checkbox" bind:checked={all} disabled={!enabled} />
       {$t('admin.media_encryption_all')}
     </label>
+    {#if status.assetOverrideCount}
+      <p class="text-sm">
+        {$t('admin.media_encryption_asset_overrides', { values: { count: status.assetOverrideCount } })}
+      </p>
+    {/if}
     {#if enabled && !all}
       <div class="flex flex-wrap gap-4">
         <label class="flex flex-col gap-1"

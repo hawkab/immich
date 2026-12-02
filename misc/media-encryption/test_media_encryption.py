@@ -6,10 +6,25 @@ from unittest.mock import patch
 
 from fscrypt_store import digest
 from media_rewrite import MediaRewriter, managed_path
-from media_rules import Asset, DEFAULT_RULE, estimate, select, validate_rule, wanted_paths
+from media_rules import Asset, DEFAULT_RULE, apply_overrides, estimate, include_motion, select, validate_rule, wanted_paths
+from worker import Worker
 
 
 class RulesTests(unittest.TestCase):
+    def test_selective_override_leaves_unrelated_files_and_respects_disabled_library(self):
+        assets = [Asset('photo', '2023-01-03', 'motion', ('still', 'preview')),
+                  Asset('motion', '2023-01-03', None, ('motion',)),
+                  Asset('other', '2023-01-03', None, ('other',))]
+        scope = include_motion({'photo'}, assets)
+        exceptions = apply_overrides({}, scope, 'plaintext')
+        self.assertEqual(wanted_paths(DEFAULT_RULE, assets, {}, exceptions),
+                         {'still': False, 'preview': False, 'motion': False, 'other': True})
+        exceptions = apply_overrides(exceptions, scope, 'inherit')
+        self.assertEqual(exceptions, {})
+        self.assertTrue(all(wanted_paths(DEFAULT_RULE, assets, {}, exceptions).values()))
+        disabled = {**DEFAULT_RULE, 'enabled': False}
+        self.assertFalse(any(wanted_paths(disabled, assets, {}, {'photo': True}).values()))
+
     def test_inclusive_dates_explicit_photos_albums_and_motion(self):
         rule = {**DEFAULT_RULE, 'all': False, 'from': '2023-01-03', 'to': '2023-01-03',
                 'assetIds': ['manual'], 'albumIds': ['album']}
@@ -77,6 +92,25 @@ class RewriteTests(unittest.TestCase):
         (self.root / 'link').symlink_to(self.file)
         for name in ('link', '../escaped', '/etc/hosts'):
             with self.assertRaises(PermissionError): managed_path(self.root, name)
+
+
+class WorkerSelectionTests(unittest.TestCase):
+    def test_partner_operation_preserves_the_global_rule_and_schedule(self):
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            asset = Asset('photo', '2026-01-01', None, ('photo.jpg',))
+            with patch('worker.policy', return_value=b'key'), patch('worker.catalog', return_value=({}, [asset])):
+                worker = Worker(root, root, 'immich_server', 'immich_postgres')
+                previous = worker.status()
+                self.assertEqual(worker.schedule_assets(['photo'], 'plaintext', True)['scheduledAt'], previous['scheduledAt'])
+                self.assertEqual(worker.status()['rule'], DEFAULT_RULE)
+                self.assertEqual(worker.status()['assetOverrideCount'], 1)
+                self.assertNotIn('assetOverrides', worker.status())
+                with self.assertRaises(ValueError):
+                    worker.schedule_assets(['photo', 'unmanaged'], 'encrypted', True)
+                self.assertEqual(worker.configuration()['assetOverrides'], {'photo': False})
+                worker.schedule_assets(['photo'], 'inherit', False)
+                self.assertEqual(worker.configuration()['assetOverrides'], {})
 
 
 if __name__ == '__main__':
