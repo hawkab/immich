@@ -256,6 +256,7 @@
     "media_encryption_albums": "Ссылки или ID альбомов",
     "media_encryption_all": "Вся медиатека",
     "media_encryption_assets": "Ссылки или ID фото и видео",
+    "media_encryption_calculating": "Рассчитываем изменение занятого места…",
     "media_encryption_complete": "Проверено",
     "media_encryption_decrypt": "Файлов к расшифровке",
     "media_encryption_delta": "Оценка изменения занятого места",

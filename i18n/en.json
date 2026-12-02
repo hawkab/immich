@@ -262,6 +262,7 @@
     "media_encryption_albums": "Album links or IDs",
     "media_encryption_all": "Entire library",
     "media_encryption_assets": "Photo and video links or IDs",
+    "media_encryption_calculating": "Estimating storage change…",
     "media_encryption_complete": "Verified",
     "media_encryption_decrypt": "Files to decrypt",
     "media_encryption_delta": "Estimated storage change",
