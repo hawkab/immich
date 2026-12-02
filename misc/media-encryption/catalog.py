@@ -1,0 +1,75 @@
+"""Read the Immich storage catalog through a read-only PostgreSQL session."""
+
+import json
+from pathlib import Path
+import subprocess
+
+from fscrypt_store import policy
+from media_rules import Asset, wanted_paths
+
+
+CATALOG = '''
+BEGIN READ ONLY;
+SELECT json_build_object(
+ 'assets', (SELECT coalesce(json_agg(row_to_json(c)), '[]') FROM (
+  SELECT a.id, to_char(a."localDateTime" AT TIME ZONE 'UTC', 'YYYY-MM-DD') as day,
+         a."livePhotoVideoId" AS video, a."originalPath" AS original,
+         ARRAY(SELECT f.path FROM asset_file f WHERE f."assetId" = a.id) AS files
+  FROM asset a WHERE a."libraryId" IS NULL
+ ) c),
+ 'external', (SELECT count(*) FROM asset WHERE "libraryId" IS NOT NULL),
+ 'albums', (SELECT coalesce(json_object_agg(m.id, m.assets), '{}') FROM (
+  SELECT "albumId" AS id, json_agg("assetId") AS assets FROM album_asset GROUP BY "albumId"
+ ) m),
+ 'persons', (SELECT coalesce(json_agg("thumbnailPath"), '[]') FROM person WHERE "thumbnailPath" <> '')
+);
+COMMIT;
+'''
+
+
+def snapshot(database: str) -> dict:
+    result = subprocess.run(['docker', 'exec', '-i', database, 'psql', '-XqAt', '-v', 'ON_ERROR_STOP=1',
+                             '-U', 'postgres', '-d', 'immich'], input=CATALOG, text=True, capture_output=True, check=True)
+    return json.loads(result.stdout)
+
+
+def relative_path(value: str) -> str:
+    path = Path(value)
+    if path.parts[:2] != ('/', 'data') or '..' in path.parts or len(path.parts) < 4:
+        raise ValueError('Managed media path lies outside the Immich /data mount')
+    return str(path.relative_to('/data'))
+
+
+def plan(root, database, rule, key_policy):
+    data = snapshot(database)
+    assets = [Asset(row['id'], row['day'], row['video'],
+                    tuple(relative_path(p) for p in (row['original'], *row['files']))) for row in data['assets']]
+    wanted = wanted_paths(rule, assets, data['albums'])
+    for name in data['persons']:
+        wanted[relative_path(name)] = rule['enabled']
+    for directory in ('upload', 'library', 'thumbs', 'encoded-video', 'profile', 'backups', '.imports'):
+        for path in (root / directory).rglob('*'):
+            if path.name != '.immich' and path.is_file():
+                wanted.setdefault(str(path.relative_to(root)), rule['enabled'])
+    changes = []
+    checked = 0
+    encrypted_files = 0
+    missing_files = []
+    for path, encrypted in wanted.items():
+        source = root / path
+        try:
+            if source.resolve(strict=True) != source:
+                raise PermissionError('Unexpected symbolic link in managed photo storage')
+            info = source.stat()
+            actual = policy(source)
+        except FileNotFoundError:
+            missing_files.append(path)
+            continue
+        if actual not in (None, key_policy):
+            raise PermissionError('Unrecognized media encryption policy')
+        checked += 1
+        encrypted_files += actual is not None
+        if (actual is not None) != encrypted:
+            changes.append((path, encrypted, info.st_size, info.st_blocks * 512))
+    return changes, {'managedFiles': checked, 'encryptedFiles': encrypted_files,
+                     'missingFiles': len(missing_files), 'externalAssets': data['external']}

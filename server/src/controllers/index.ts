@@ -20,6 +20,7 @@ import { JobController } from 'src/controllers/job.controller.js';
 import { LibraryController } from 'src/controllers/library.controller.js';
 import { MaintenanceController } from 'src/controllers/maintenance.controller.js';
 import { MapController } from 'src/controllers/map.controller.js';
+import { MediaEncryptionController } from 'src/controllers/media-encryption.controller.js';
 import { MemoryController } from 'src/controllers/memory.controller.js';
 import { NotificationAdminController } from 'src/controllers/notification-admin.controller.js';
 import { NotificationController } from 'src/controllers/notification.controller.js';
@@ -71,6 +72,7 @@ export const controllers = [
   LibraryController,
   MaintenanceController,
   MapController,
+  MediaEncryptionController,
   MemoryController,
   NotificationController,
   NotificationAdminController,
