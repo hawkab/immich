@@ -5,7 +5,7 @@ from pathlib import Path
 import subprocess
 
 from fscrypt_store import policy
-from media_rules import Asset, wanted_paths
+from media_rules import Asset, apply_overrides, include_motion, wanted_paths
 
 
 CATALOG = '''
@@ -40,21 +40,25 @@ def relative_path(value: str) -> str:
     return str(path.relative_to('/data'))
 
 
-def plan(root, database, rule, key_policy):
+def catalog(database):
     data = snapshot(database)
     assets = [Asset(row['id'], row['day'], row['video'],
                     tuple(relative_path(p) for p in (row['original'], *row['files']))) for row in data['assets']]
-    wanted = wanted_paths(rule, assets, data['albums'])
-    for name in data['persons']:
-        wanted[relative_path(name)] = rule['enabled']
-    for directory in ('upload', 'library', 'thumbs', 'encoded-video', 'profile', 'backups', '.imports'):
-        for path in (root / directory).rglob('*'):
-            if path.name != '.immich' and path.is_file():
-                wanted.setdefault(str(path.relative_to(root)), rule['enabled'])
+    return data, assets
+
+
+def scoped_ids(ids, assets):
+    available = {asset.id for asset in assets}
+    if not ids or not available.issuperset(ids):
+        raise ValueError('This selection contains media outside managed storage')
+    return include_motion(set(ids), assets) & available
+
+
+def inspect_paths(root, wanted, key_policy):
     changes = []
     checked = 0
     encrypted_files = 0
-    missing_files = []
+    missing = 0
     for path, encrypted in wanted.items():
         source = root / path
         try:
@@ -63,7 +67,7 @@ def plan(root, database, rule, key_policy):
             info = source.stat()
             actual = policy(source)
         except FileNotFoundError:
-            missing_files.append(path)
+            missing += 1
             continue
         if actual not in (None, key_policy):
             raise PermissionError('Unrecognized media encryption policy')
@@ -71,5 +75,27 @@ def plan(root, database, rule, key_policy):
         encrypted_files += actual is not None
         if (actual is not None) != encrypted:
             changes.append((path, encrypted, info.st_size, info.st_blocks * 512))
-    return changes, {'managedFiles': checked, 'encryptedFiles': encrypted_files,
-                     'missingFiles': len(missing_files), 'externalAssets': data['external']}
+    return changes, {'managedFiles': checked, 'encryptedFiles': encrypted_files, 'missingFiles': missing}
+
+
+def inspect_selection(root, database, rule, key_policy, overrides, ids, mode):
+    data, assets = catalog(database)
+    scope = scoped_ids(ids, assets)
+    if mode is not None:
+        overrides = apply_overrides(overrides, scope, mode)
+    paths = {path for asset in assets if asset.id in scope for path in asset.paths}
+    wanted = wanted_paths(rule, assets, data['albums'], overrides)
+    return inspect_paths(root, {path: wanted[path] for path in paths}, key_policy)
+
+
+def plan(root, database, rule, key_policy, overrides=None):
+    data, assets = catalog(database)
+    wanted = wanted_paths(rule, assets, data['albums'], overrides)
+    for name in data['persons']:
+        wanted[relative_path(name)] = rule['enabled']
+    for directory in ('upload', 'library', 'thumbs', 'encoded-video', 'profile', 'backups', '.imports'):
+        for path in (root / directory).rglob('*'):
+            if path.name != '.immich' and path.is_file():
+                wanted.setdefault(str(path.relative_to(root)), rule['enabled'])
+    changes, coverage = inspect_paths(root, wanted, key_policy)
+    return changes, {**coverage, 'externalAssets': data['external']}
