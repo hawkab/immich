@@ -1,14 +1,13 @@
 """Schedule and reconcile the media encryption policy against the Immich catalog."""
 
 from concurrent.futures import ThreadPoolExecutor, wait
-from contextlib import contextmanager
+from contextlib import closing, contextmanager
 from datetime import datetime, timedelta, timezone
 import fcntl
 import json
 import os
 from pathlib import Path
 import re
-import subprocess
 import threading
 import uuid
 
@@ -16,7 +15,7 @@ from catalog import catalog, inspect_selection, plan, scoped_ids
 from fscrypt_store import SourceChanged, policy
 from media_rewrite import LegacyMediaRewriter, MediaBatch, atomic_json
 from media_rules import DEFAULT_RULE, apply_overrides, batches, estimate, validate_rule
-from recover import release_pause
+from recover import DockerConnection, release_pause
 
 
 RECONCILE_INTERVAL = timedelta(minutes=5)
@@ -25,10 +24,6 @@ SCHEDULE_DELAY = timedelta(minutes=5)
 
 def now():
     return datetime.now(timezone.utc)
-
-
-def docker(*args):
-    return subprocess.check_output(['docker', *args], text=True).strip()
 
 
 def parallel(pool, operation, arguments):
@@ -138,22 +133,22 @@ class Worker:
 
     @contextmanager
     def hold_writers(self):
-        ident, details = docker('inspect', '--format', '{{.Id}} {{json .State}}', self.server).split(' ', 1)
-        state = json.loads(details)
-        if not state['Running'] or state['Paused']:
-            raise RuntimeError('The Immich server is stopped or paused by another operation')
-        atomic_json(self.pause_intent, {'container': ident})
-        paused = False
-        try:
-            docker('pause', ident)
-            paused = True
-            yield
-        finally:
-            if paused:
-                docker('unpause', ident)
-                self.pause_intent.unlink()
-            else:
-                release_pause(self.vault)
+        with closing(DockerConnection()) as connection:
+            ident, state = connection.container(self.server)
+            if not state['Running'] or state['Paused']:
+                raise RuntimeError('The Immich server is stopped or paused by another operation')
+            atomic_json(self.pause_intent, {'container': ident})
+            paused = False
+            try:
+                connection.container(ident, 'pause')
+                paused = True
+                yield
+            finally:
+                if paused:
+                    connection.container(ident, 'unpause')
+                    self.pause_intent.unlink()
+                else:
+                    release_pause(self.vault)
 
     def rewriter(self, item: str):
         plain = self.stage / item
