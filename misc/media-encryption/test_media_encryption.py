@@ -1,11 +1,12 @@
 import json
+import os
 from pathlib import Path
 import tempfile
 import unittest
 from unittest.mock import patch
 
 from fscrypt_store import digest
-from media_rewrite import MediaRewriter, managed_path
+from media_rewrite import MediaBatch, MediaRewriter, managed_path
 from media_rules import Asset, DEFAULT_RULE, apply_overrides, estimate, include_motion, select, validate_rule, wanted_paths
 from worker import Worker
 
@@ -92,6 +93,47 @@ class RewriteTests(unittest.TestCase):
         (self.root / 'link').symlink_to(self.file)
         for name in ('link', '../escaped', '/etc/hosts'):
             with self.assertRaises(PermissionError): managed_path(self.root, name)
+
+    def prepare_batch(self):
+        batch = MediaBatch(self.root, self.plain, self.crypt, self.journal, b'key')
+        entry = batch.prepare(0, (self.file.name, True, self.file.stat().st_size, 0))
+        batch.record([entry])
+        return batch, entry
+
+    def test_batch_recovers_after_exchange_and_rechecks_canonical_bytes(self):
+        batch, entry = self.prepare_batch()
+        self.assertTrue(batch.publish(entry, False))
+        self.assertTrue(batch.journal.exists())
+        self.assertEqual((self.plain / '0').stat().st_ino, self.original_inode)
+        self.assertTrue(batch.publish(entry, True))
+        batch.finish([entry], [True])
+        batch.close()
+        self.assertFalse(batch.journal.exists())
+        self.assertEqual(self.file.read_bytes(), b'photo fixture')
+
+    def test_batch_preserves_a_writer_update_even_if_mtime_is_restored(self):
+        batch, entry = self.prepare_batch()
+        previous = self.file.stat()
+        self.file.write_bytes(b'other fixture')
+        os.utime(self.file, ns=(previous.st_atime_ns, previous.st_mtime_ns))
+        self.assertFalse(batch.publish(entry, False))
+        batch.finish([entry], [False])
+        batch.close()
+        self.assertEqual(self.file.read_bytes(), b'other fixture')
+
+    def test_a_corrupted_candidate_is_rolled_back_before_writers_resume(self):
+        batch, entry = self.prepare_batch()
+        alternate = batch.plain / '0'
+        info = alternate.stat()
+        alternate.write_bytes(b'other fixture')
+        os.utime(alternate, ns=(info.st_atime_ns, info.st_mtime_ns))
+        with self.assertRaises(OSError):
+            batch.publish(entry, False)
+        self.assertEqual(self.file.stat().st_ino, self.original_inode)
+        self.assertEqual(self.file.read_bytes(), b'photo fixture')
+        self.assertFalse(batch.publish(entry, True))
+        batch.finish([entry], [False])
+        batch.close()
 
 
 class WorkerSelectionTests(unittest.TestCase):

@@ -8,6 +8,7 @@ import os
 import shutil
 import stat
 import struct
+import threading
 from pathlib import Path
 
 
@@ -19,6 +20,9 @@ RENAME_EXCHANGE = 2
 AT_FDCWD = -100
 KEY_BYTES = 64
 BLOCK_SIZE = 1024 * 1024
+_copy_buffer = threading.local()
+_renameat2 = ctypes.CDLL(None, use_errno=True).renameat2
+_renameat2.argtypes = [ctypes.c_int, ctypes.c_char_p, ctypes.c_int, ctypes.c_char_p, ctypes.c_uint]
 
 
 class SourceChanged(Exception):
@@ -26,16 +30,22 @@ class SourceChanged(Exception):
 
 
 def policy(path: Path) -> bytes | None:
-    data = bytearray(struct.pack('=Q', 24) + bytes(24))
     fd = os.open(path, os.O_RDONLY | os.O_NOFOLLOW | os.O_CLOEXEC)
+    try:
+        return descriptor_policy(fd)
+    finally:
+        os.close(fd)
+
+
+def descriptor_policy(fd: int) -> bytes | None:
+    data = bytearray(32)
+    struct.pack_into('=Q', data, 0, 24)
     try:
         fcntl.ioctl(fd, GET_POLICY, data, True)
     except OSError as error:
         if error.errno == errno.ENODATA:
             return None
         raise
-    finally:
-        os.close(fd)
     if struct.unpack_from('=Q', data)[0] != 24 or data[8] != 2:
         raise ValueError('Expected fscrypt v2 policy')
     return bytes(data[8:])
@@ -91,8 +101,7 @@ def sync_directory(directory: Path) -> None:
 
 
 def exchange(left: Path, right: Path) -> None:
-    libc = ctypes.CDLL(None, use_errno=True)
-    result = libc.renameat2(AT_FDCWD, os.fsencode(left), AT_FDCWD, os.fsencode(right), RENAME_EXCHANGE)
+    result = _renameat2(AT_FDCWD, os.fsencode(left), AT_FDCWD, os.fsencode(right), RENAME_EXCHANGE)
     if result:
         error = ctypes.get_errno()
         raise OSError(error, os.strerror(error))
@@ -102,20 +111,28 @@ def identity(info: os.stat_result) -> tuple[int, ...]:
     return (info.st_dev, info.st_ino, info.st_size, info.st_mtime_ns)
 
 
+def version(info: os.stat_result) -> tuple[int, ...]:
+    return (*identity(info), info.st_ctime_ns)
+
+
 def stage_copy(source: Path, candidate: Path) -> tuple[tuple[int, ...], str]:
     expected = hashlib.sha256()
+    if not hasattr(_copy_buffer, 'view'):
+        _copy_buffer.view = memoryview(bytearray(BLOCK_SIZE))
+    buffer = _copy_buffer.view
     fd = os.open(source, os.O_RDONLY | os.O_NOFOLLOW | os.O_CLOEXEC)
-    with os.fdopen(fd, 'rb') as original, candidate.open('xb') as output:
+    with os.fdopen(fd, 'rb', buffering=0) as original, candidate.open('xb') as output:
         info = os.fstat(original.fileno())
         if not stat.S_ISREG(info.st_mode) or info.st_nlink != 1:
             raise PermissionError('Media migration requires an independent regular file')
-        while block := original.read(BLOCK_SIZE):
+        while size := original.readinto(buffer):
+            block = buffer if size == BLOCK_SIZE else buffer[:size]
             expected.update(block)
             output.write(block)
-        if identity(info) != identity(os.fstat(original.fileno())):
-            raise SourceChanged(str(source))
         output.flush()
         os.fchown(output.fileno(), info.st_uid, info.st_gid)
         shutil.copystat(source, candidate, follow_symlinks=False)
         os.fsync(output.fileno())
-    return identity(info), expected.hexdigest()
+        if version(info) != version(os.fstat(original.fileno())):
+            raise SourceChanged(str(source))
+    return version(info), expected.hexdigest()
