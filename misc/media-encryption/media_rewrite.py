@@ -29,7 +29,9 @@ def managed_path(root: Path, name: str) -> Path:
     return path
 
 
-class MediaRewriter:
+class LegacyMediaRewriter:
+    """Finish per-file journals written by releases before batched conversion."""
+
     def __init__(self, root: Path, plain_stage: Path, crypt_stage: Path, journal: Path, key_policy: bytes):
         self.root = root
         self.plain_stage = plain_stage
@@ -78,45 +80,6 @@ class MediaRewriter:
         if self.journal.exists():
             proof = json.loads(self.journal.read_text())
             self._finalize(managed_path(self.root, proof['name']), proof)
-
-    def prepare(self, name: str, encrypted: bool) -> dict | None:
-        """Copy and verify a candidate while the application can still read the source."""
-        if self.journal.exists() or self.alternate.exists():
-            raise RuntimeError('Reconcile the previous media conversion before preparing another')
-        source = managed_path(self.root, name)
-        old_policy = policy(source)
-        if old_policy not in (None, self.key_policy):
-            raise PermissionError('Media uses a different encryption key')
-        wanted = self.key_policy if encrypted else None
-        if old_policy == wanted:
-            return None
-        candidate = (self.crypt_stage if encrypted else self.plain_stage) / 'candidate'
-        candidate.unlink(missing_ok=True)
-        try:
-            old_identity, expected = stage_copy(source, candidate)
-            if policy(candidate) != wanted or digest(candidate) != expected:
-                raise IOError('Candidate failed its independent streaming check')
-            status = {'name': name, 'encrypted': encrypted, 'source': old_identity[:4],
-                      'candidate': identity(candidate.stat()), 'sha256': expected}
-            sync_directory(candidate.parent)
-            atomic_json(self.journal, status)
-            return status
-        finally:
-            if not self.journal.exists():
-                candidate.unlink(missing_ok=True)
-
-    def switch(self, proof: dict) -> None:
-        """Switch using a verified candidate while all managed file writers are quiescent."""
-        source = managed_path(self.root, proof['name'])
-        if identity(source.stat()) != tuple(proof['source']) or digest(source) != proof['sha256']:
-            candidate = (self.crypt_stage if proof['encrypted'] else self.plain_stage) / 'candidate'
-            candidate.unlink(missing_ok=True)
-            sync_directory(candidate.parent)
-            self.journal.unlink()
-            sync_directory(self.journal.parent)
-            raise SourceChanged(str(source))
-        self._finalize(source, proof)
-
 
 def inode_at(path):
     try:

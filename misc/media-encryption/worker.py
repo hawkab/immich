@@ -14,7 +14,7 @@ import uuid
 
 from catalog import catalog, inspect_selection, plan, scoped_ids
 from fscrypt_store import SourceChanged, policy
-from media_rewrite import MediaBatch, MediaRewriter, atomic_json
+from media_rewrite import LegacyMediaRewriter, MediaBatch, atomic_json
 from media_rules import DEFAULT_RULE, apply_overrides, batches, estimate, validate_rule
 from recover import release_pause
 
@@ -160,7 +160,7 @@ class Worker:
         crypt = self.protected / item
         plain.mkdir(mode=0o700, exist_ok=True)
         crypt.mkdir(mode=0o700, exist_ok=True)
-        return MediaRewriter(self.root, plain, crypt, self.vault / (item + '.transaction'), self.key_policy)
+        return LegacyMediaRewriter(self.root, plain, crypt, self.vault / (item + '.transaction'), self.key_policy)
 
     def clean_slot(self, cursor):
         if not cursor.journal.exists():

@@ -5,8 +5,8 @@ import tempfile
 import unittest
 from unittest.mock import patch
 
-from fscrypt_store import digest
-from media_rewrite import MediaBatch, MediaRewriter, managed_path
+from fscrypt_store import digest, identity
+from media_rewrite import LegacyMediaRewriter, MediaBatch, atomic_json, managed_path
 from media_rules import Asset, DEFAULT_RULE, apply_overrides, estimate, include_motion, select, validate_rule, wanted_paths
 from worker import Worker
 
@@ -68,24 +68,34 @@ class RewriteTests(unittest.TestCase):
             return result
         self.enterContext(patch('media_rewrite.stage_copy', side_effect=copy))
         self.enterContext(patch('media_rewrite.policy', side_effect=lambda p: self.policy_by_inode.get(p.stat().st_ino)))
-        self.worker = MediaRewriter(self.root, self.plain, self.crypt, self.journal, b'key')
+        self.worker = LegacyMediaRewriter(self.root, self.plain, self.crypt, self.journal, b'key')
+
+    def record_legacy(self, encrypted):
+        candidate = (self.crypt if encrypted else self.plain) / 'candidate'
+        candidate.write_bytes(self.file.read_bytes())
+        if encrypted:
+            self.policy_by_inode[candidate.stat().st_ino] = b'key'
+        atomic_json(self.journal, {'name': self.file.name, 'encrypted': encrypted,
+                                   'source': identity(self.file.stat()), 'candidate': identity(candidate.stat()),
+                                   'sha256': digest(self.file)})
 
     def test_recover_after_preparation_and_reverse_without_changing_canonical_path(self):
-        self.worker.prepare(self.file.name, True)
+        self.record_legacy(True)
         self.assertEqual(self.file.stat().st_ino, self.original_inode)
         self.worker.resume()
         self.assertEqual(self.file.read_bytes(), b'photo fixture')
         self.assertNotEqual(self.file.stat().st_ino, self.original_inode)
         self.assertFalse(self.journal.exists())
-        self.worker.switch(self.worker.prepare(self.file.name, False))
+        self.record_legacy(False)
+        self.worker.resume()
         self.assertEqual(self.file.read_bytes(), b'photo fixture')
         self.assertNotIn(self.file.stat().st_ino, self.policy_by_inode)
         self.assertEqual(list(self.plain.iterdir()), [])
 
     def test_readback_failure_restores_predecessor_and_keeps_journal(self):
-        proof = self.worker.prepare(self.file.name, True)
-        with patch('media_rewrite.digest', side_effect=[digest(self.file), digest(self.file), 'changed']):
-            with self.assertRaises(IOError): self.worker.switch(proof)
+        self.record_legacy(True)
+        with patch('media_rewrite.digest', side_effect=[digest(self.file), 'changed']):
+            with self.assertRaises(IOError): self.worker.resume()
         self.assertEqual(self.file.stat().st_ino, self.original_inode)
         self.assertTrue(self.journal.exists())
 
