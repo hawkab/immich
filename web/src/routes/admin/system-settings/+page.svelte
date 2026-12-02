@@ -42,6 +42,7 @@
   import LoggingSettings from './LoggingSettings.svelte';
   import MachineLearningSettings from './MachineLearningSettings.svelte';
   import MapSettings from './MapSettings.svelte';
+  import MediaEncryptionSettings from './MediaEncryptionSettings.svelte';
   import MetadataSettings from './MetadataSettings.svelte';
   import NewVersionCheckSettings from './NewVersionCheckSettings.svelte';
   import NightlyTasksSettings from './NightlyTasksSettings.svelte';
@@ -80,6 +81,13 @@
       subtitle: $t('admin.backup_settings_description'),
       key: 'backup',
       icon: mdiBackupRestore,
+    },
+    {
+      component: MediaEncryptionSettings,
+      title: $t('admin.media_encryption_title'),
+      subtitle: $t('admin.media_encryption_description'),
+      key: 'media-encryption',
+      icon: mdiLockOutline,
     },
     {
       component: ImageSettings,
