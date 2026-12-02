@@ -28,9 +28,10 @@
     stagingBytes: number;
     freeBytes: number;
   };
+  type Preview = { key: string } & ({ estimate: Estimate } | { error: string });
 
   let status = $state<Status>();
-  let projection = $state<Estimate>();
+  let preview = $state<Preview>();
   let enabled = $state(true);
   let all = $state(true);
   let from = $state('');
@@ -38,7 +39,6 @@
   let assets = $state('');
   let albums = $state('');
   let error = $state('');
-  let previewError = $state('');
   let busy = $state(false);
   const available = $derived(!!status);
 
@@ -55,6 +55,13 @@
     assetIds: ids(assets),
     albumIds: ids(albums),
   });
+  const keyFor = ({ enabled, all, from, to, assetIds, albumIds }: Rule) =>
+    JSON.stringify([enabled, all, from, to, assetIds, albumIds]);
+  const ruleKey = $derived(keyFor(rule));
+  const hasChanges = $derived(!!status && ruleKey !== keyFor(status.rule));
+  const currentPreview = $derived(preview?.key === ruleKey ? preview : undefined);
+  const projection = $derived(currentPreview && 'estimate' in currentPreview ? currentPreview.estimate : undefined);
+  const previewError = $derived(currentPreview && 'error' in currentPreview ? currentPreview.error : undefined);
 
   async function api<T>(path = '', body?: Rule | null, signal?: AbortSignal): Promise<T> {
     const response = await fetch(`/api/admin/media-encryption${path}`, {
@@ -106,6 +113,7 @@
 
   $effect(() => {
     const draft = rule;
+    const key = ruleKey;
     if (!available) {
       return;
     }
@@ -114,13 +122,11 @@
       try {
         const value = await api<Estimate>('/preview', draft, controller.signal);
         if (!controller.signal.aborted) {
-          projection = value;
-          previewError = '';
+          preview = { key, estimate: value };
         }
       } catch (issue) {
         if (!controller.signal.aborted) {
-          projection = undefined;
-          previewError = (issue as Error).message;
+          preview = { key, error: (issue as Error).message };
         }
       }
     }, 350);
@@ -158,6 +164,7 @@
       >
     {/if}
     {#if previewError}<Alert color="warning" title={previewError} />{/if}
+    {#if !currentPreview}<p class="text-sm" role="status">{$t('admin.media_encryption_calculating')}</p>{/if}
     {#if projection}
       <dl class="grid grid-cols-2 gap-2 text-sm">
         <dt>{$t('admin.media_encryption_encrypt')}</dt>
@@ -183,8 +190,8 @@
       <p>{status.completedFiles ?? 0} / {status.totalFiles ?? 0}</p>
     {/if}
     <div class="flex flex-wrap gap-2">
-      <Button onclick={() => save(false)} disabled={busy || !projection || !!previewError}>{$t('save')}</Button>
-      <Button onclick={() => save(true)} disabled={busy || status.phase === 'running'}>
+      <Button onclick={() => save(false)} disabled={busy || !projection || !hasChanges}>{$t('save')}</Button>
+      <Button onclick={() => save(true)} disabled={busy || hasChanges || status.phase === 'running'}>
         {$t('admin.media_encryption_start')}
       </Button>
     </div>
