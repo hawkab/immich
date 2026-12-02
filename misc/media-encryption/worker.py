@@ -1,7 +1,7 @@
 """Schedule and reconcile the media encryption policy against the Immich catalog."""
 
 from concurrent.futures import ThreadPoolExecutor, wait
-from contextlib import closing, contextmanager
+from contextlib import ExitStack, closing, contextmanager
 from datetime import datetime, timedelta, timezone
 import fcntl
 import json
@@ -49,6 +49,7 @@ class Worker:
         self.wake = threading.Event()
         self.lock = threading.RLock()
         self.jobs = int(os.environ.get('IMMICH_MEDIA_ENCRYPTION_JOBS', len(os.sched_getaffinity(0))))
+        self.decrypt_jobs = int(os.environ.get('IMMICH_MEDIA_DECRYPTION_JOBS', self.jobs))
         if not self.config.exists():
             self.schedule(DEFAULT_RULE)
 
@@ -215,11 +216,17 @@ class Worker:
 
     def convert(self, config):
         release_pause(self.vault)
-        with ThreadPoolExecutor(max_workers=self.jobs, thread_name_prefix='media-encryption') as pool:
+        with ExitStack() as tasks:
+            pool = tasks.enter_context(ThreadPoolExecutor(max_workers=self.jobs, thread_name_prefix='media-encryption'))
+            decryptors = pool
+            if self.decrypt_jobs != self.jobs:
+                decryptors = tasks.enter_context(
+                    ThreadPoolExecutor(max_workers=self.decrypt_jobs, thread_name_prefix='media-decryption'),
+                )
             self.reconcile_pending(pool)
-            self.convert_with_pool(config, pool)
+            self.convert_with_pool(config, pool, decryptors)
 
-    def convert_with_pool(self, config, pool):
+    def convert_with_pool(self, config, pool, decryptors):
         overrides = config.get('assetOverrides', {})
         changes, coverage = plan(self.root, self.database, config['rule'], self.key_policy, overrides)
         status = {'revision': config['revision'], 'phase': 'running', 'completedFiles': 0,
@@ -234,7 +241,8 @@ class Worker:
         for group in batches(changes):
             if self.configuration()['revision'] != config['revision']:
                 break
-            completed, size = self.apply_batch(group, pool, config['revision'])
+            executors = pool if any(row[1] for row in group) else decryptors
+            completed, size = self.apply_batch(group, executors, config['revision'])
             status['completedFiles'] += completed
             status['completedBytes'] += size
             status['changedDuringCopy'] = status.get('changedDuringCopy', 0) + len(group) - completed
