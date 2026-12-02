@@ -82,6 +82,12 @@ export class MediaEncryptionController {
     return callControl('/schedule', 'POST', parse(mediaEncryptionRule, rule));
   }
 
+  @Post('apply')
+  @Authenticated({ admin: true, permission: Permission.AdminConfigUpdate })
+  apply(@Body() rule: unknown) {
+    return callControl('/apply', 'POST', parse(mediaEncryptionRule, rule));
+  }
+
   @Post('start')
   @Authenticated({ admin: true, permission: Permission.AdminConfigUpdate })
   start() {

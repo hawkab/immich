@@ -1,80 +1,74 @@
 <script lang="ts">
-  import { getByteUnitString } from '#lib/utils/byte-units.ts';
+  import EncryptionChoices from '#lib/components/media-encryption/EncryptionChoices.svelte';
+  import EncryptionEstimate from '#lib/components/media-encryption/EncryptionEstimate.svelte';
+  import EncryptionProgress from '#lib/components/media-encryption/EncryptionProgress.svelte';
+  import {
+    getAssetEncryptionPreview,
+    getAssetEncryptionStatus,
+    saveAssetEncryption,
+    type EncryptionMode,
+  } from '#lib/queries/media-encryption.query.ts';
   import { Alert, Button, IconButton } from '@immich/ui';
   import { mdiLockOutline } from '@mdi/js';
   import { createQuery } from '@tanstack/svelte-query';
   import { Popover } from 'bits-ui';
-  import { locale, t } from 'svelte-i18n';
-
-  type Mode = 'encrypted' | 'plaintext' | 'inherit';
-  type State = {
-    available: boolean;
-    mode: Mode | null;
-    phase: 'scheduled' | 'running' | 'complete' | 'error';
-    scheduledAt: string;
-    encryptedFiles: number;
-    managedFiles: number;
-    estimatedDeltaBytes: number;
-    remainingFiles: number;
-    stagingBytes: number;
-  };
+  import { t } from 'svelte-i18n';
 
   let { assetIds }: { assetIds: string[] } = $props();
   let open = $state(false);
-  let draft = $state<Mode>();
+  let draft = $state<EncryptionMode>();
   let saving = $state(false);
   let error = $state('');
 
-  async function send<T>(action: string, extra?: object, signal?: AbortSignal): Promise<T> {
-    const response = await fetch(`/api/media-encryption/assets/${action}`, {
-      method: 'POST',
-      headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify({ assetIds, ...extra }),
-      signal,
-    });
-    const data = await response.json();
-    if (!response.ok) {
-      throw new Error(Array.isArray(data.message) ? data.message.join('\n') : data.message);
-    }
-    return data;
+  const status = createQuery(() => ({ ...getAssetEncryptionStatus(assetIds), enabled: open }));
+  const assetState = $derived(status.data);
+  const showing = $derived<EncryptionMode | undefined>(draft ?? assetState?.mode ?? undefined);
+  const changed = $derived(!!showing && !!assetState && showing !== assetState.mode);
+  const preview = createQuery(() => ({
+    ...getAssetEncryptionPreview(assetIds, showing),
+    enabled: open && changed && !!assetState?.available,
+  }));
+  const buttons = $derived([
+    { value: 'inherit' as const, label: $t('admin.media_encryption_asset_inherit') },
+    { value: 'encrypted' as const, label: $t('admin.media_encryption_asset_encrypt') },
+    { value: 'plaintext' as const, label: $t('admin.media_encryption_asset_decrypt') },
+  ]);
+  const converts = $derived(!!preview.data && (preview.data.encryptFiles > 0 || preview.data.decryptFiles > 0));
+  const previewReady = $derived(!!preview.data && !preview.isFetching && !preview.isError);
+  const shownProgress = $derived(
+    assetState && {
+      ...assetState,
+      totalFiles: assetState.managedFiles,
+      completedFiles: Math.max(0, (assetState.managedFiles ?? 0) - assetState.remainingFiles),
+    },
+  );
+
+  function select(mode: EncryptionMode | undefined) {
+    draft = mode;
+    error = '';
   }
 
-  const status = createQuery(() => ({
-    queryKey: ['asset-media-encryption', assetIds],
-    queryFn: ({ signal }) => send<State>('status', undefined, signal),
-    enabled: open,
-    refetchInterval: ({ state }) => (['scheduled', 'running'].includes(state.data?.phase ?? '') ? 3000 : false),
-  }));
-  const mode = $derived(draft ?? status.data?.mode ?? undefined);
-  const changed = $derived(!!draft && !!status.data && draft !== status.data.mode);
-  const preview = createQuery(() => ({
-    queryKey: ['asset-media-encryption-preview', assetIds, mode],
-    queryFn: ({ signal }) => send<State>('preview', { mode }, signal),
-    enabled: open && changed && !!status.data?.available,
-  }));
-
   async function save(immediate: boolean) {
-    if (!mode) return;
+    if (!showing || saving || status.isError || (changed && !previewReady)) return;
     saving = true;
     error = '';
     try {
-      await send('schedule', { mode, immediate });
+      await saveAssetEncryption(assetIds, showing, immediate);
       await status.refetch();
       draft = undefined;
     } catch (issue) {
       error = (issue as Error).message;
+      await status.refetch();
     } finally {
       saving = false;
     }
   }
-
-  const message = $derived(error || status.error?.message || (changed ? preview.error?.message : '') || '');
 </script>
 
 <Popover.Root
   bind:open
   onOpenChange={(value) => {
-    if (!value) draft = undefined;
+    if (!value) select(undefined);
   }}
 >
   <Popover.Trigger>
@@ -82,71 +76,82 @@
       <IconButton
         {...props}
         icon={mdiLockOutline}
-        aria-label={$t('admin.media_encryption_title')}
-        title={$t('admin.media_encryption_title')}
+        aria-label={$t('admin.media_encryption_asset_title')}
+        title={$t('admin.media_encryption_asset_title')}
       />
     {/snippet}
   </Popover.Trigger>
   <Popover.Portal>
     <Popover.Content
+      role="dialog"
       side="bottom"
       align="end"
       sideOffset={8}
-      collisionPadding={16}
-      aria-label={$t('admin.media_encryption_title')}
-      class="z-70 w-[min(28rem,calc(100vw-2rem))] space-y-3 rounded-xl border border-gray-500 bg-immich-bg p-5 text-immich-fg shadow-xl dark:bg-immich-dark-bg dark:text-immich-dark-fg"
+      collisionPadding={12}
+      aria-label={$t('admin.media_encryption_asset_title')}
+      class="z-70 max-h-[calc(100dvh-6rem)] w-[min(26rem,calc(100vw-1.5rem))] space-y-4 overflow-y-auto rounded-xl border border-immich-fg/15 bg-immich-bg p-4 text-immich-fg shadow-xl dark:border-immich-dark-fg/20 dark:bg-immich-dark-bg dark:text-immich-dark-fg"
     >
-      <h2 class="font-semibold">{$t('admin.media_encryption_title')}</h2>
-      {#if message}<Alert color="danger" title={message} />{/if}
-      {#if status.data}
-        {@const state = status.data}
-        <p role="status">{$t(`admin.media_encryption_${state.phase}`)}</p>
-        <p>
-          {$t('admin.media_encryption_protected_files', {
-            values: { encrypted: state.encryptedFiles, total: state.managedFiles },
-          })}
-        </p>
-        {#if state.phase === 'scheduled'}<p>{new Date(state.scheduledAt).toLocaleString($locale ?? undefined)}</p>{/if}
-        {#if state.available}
-          <label class="flex flex-col gap-1">
-            {$t('admin.media_encryption_asset_policy')}
-            <select
-              class="rounded border p-1"
-              value={mode ?? ''}
-              onchange={(event) => (draft = event.currentTarget.value as Mode)}
+      <div>
+        <h2 class="font-semibold">{$t('admin.media_encryption_asset_title')}</h2>
+        {#if assetIds.length > 1}
+          <p class="text-sm text-immich-fg/70 dark:text-immich-dark-fg/70">
+            {$t('selected_count', { values: { count: assetIds.length } })}
+          </p>
+        {/if}
+      </div>
+      {#if error}<Alert color="danger" title={error} />{/if}
+      {#if status.isError}
+        <Alert color="warning" title={$t('admin.media_encryption_status_error')} />
+        <Button color="secondary" disabled={status.isFetching} onclick={() => status.refetch()}
+          >{$t('admin.media_encryption_refresh')}</Button
+        >
+      {/if}
+      {#if assetState && shownProgress}
+        <div class="rounded-lg border border-immich-fg/15 p-3 dark:border-immich-dark-fg/20">
+          <EncryptionProgress
+            status={shownProgress}
+            rule={assetState.mode === null ? $t('admin.media_encryption_asset_mixed') : undefined}
+          />
+        </div>
+        {#if assetState.available}
+          <EncryptionChoices
+            legend={$t('admin.media_encryption_asset_policy')}
+            options={buttons}
+            bind:value={() => showing, select}
+            disabled={saving || status.isError}
+          />
+          {#if changed && preview.isError}
+            <Alert color="warning" title={preview.error.message} />
+            <Button color="secondary" disabled={preview.isFetching} onclick={() => preview.refetch()}
+              >{$t('admin.media_encryption_refresh')}</Button
             >
-              {#if !mode}<option value="" disabled>{$t('admin.media_encryption_asset_mixed')}</option>{/if}
-              <option value="inherit">{$t('admin.media_encryption_asset_inherit')}</option>
-              <option value="encrypted">{$t('admin.media_encryption_asset_encrypt')}</option>
-              <option value="plaintext">{$t('admin.media_encryption_asset_decrypt')}</option>
-            </select>
-          </label>
-          {#if changed && preview.data}
-            {@const delta = preview.data.estimatedDeltaBytes}
-            <p>
-              {$t('admin.media_encryption_delta')} · {delta > 0 ? '+' : delta < 0 ? '−' : ''}{getByteUnitString(
-                Math.abs(delta),
-                $locale ?? undefined,
-              )}
-            </p>
-            <p>
-              {$t('admin.media_encryption_staging')} · {getByteUnitString(
-                preview.data.stagingBytes,
-                $locale ?? undefined,
-              )}
-            </p>
-          {:else if changed && preview.isFetching}
-            <p role="status">{$t('admin.media_encryption_calculating')}</p>
+          {:else if changed && previewReady && preview.data}
+            <EncryptionEstimate estimate={preview.data} />
+          {:else if changed}
+            <p class="text-sm" role="status">{$t('admin.media_encryption_calculating')}</p>
           {/if}
-          <div class="flex flex-wrap gap-2">
-            <Button disabled={saving || !changed || !preview.data} onclick={() => save(false)}>{$t('save')}</Button>
-            <Button
-              disabled={!mode || saving || (changed ? !preview.data : !['scheduled', 'error'].includes(state.phase))}
-              onclick={() => save(true)}>{$t('admin.media_encryption_start')}</Button
-            >
-          </div>
+          {#if changed}
+            <div class="flex flex-wrap gap-2">
+              <Button disabled={saving || status.isError || !previewReady} onclick={() => save(true)}>
+                {$t(previewReady && !converts ? 'admin.media_encryption_save_rule' : 'admin.media_encryption_apply_now')}
+              </Button>
+              {#if converts}
+                <Button
+                  color="secondary"
+                  disabled={saving || status.isError || !previewReady}
+                  onclick={() => save(false)}
+                >
+                  {$t('admin.media_encryption_schedule')}
+                </Button>
+              {/if}
+            </div>
+          {:else if showing && (assetState.phase === 'scheduled' || assetState.phase === 'error')}
+            <Button disabled={saving || status.isError} onclick={() => save(true)}>
+              {$t(assetState.phase === 'error' ? 'admin.media_encryption_retry' : 'admin.media_encryption_start')}
+            </Button>
+          {/if}
         {:else}
-          <p>{$t('admin.media_encryption_unavailable')}</p>
+          <p class="text-sm">{$t('admin.media_encryption_unavailable')}</p>
         {/if}
       {:else if status.isPending}
         <p role="status">{$t('loading')}</p>
