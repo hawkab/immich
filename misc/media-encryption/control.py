@@ -39,7 +39,7 @@ class Handler(BaseHTTPRequestHandler):
         self.respond(200, self.server.worker.status())
 
     def do_POST(self):
-        if self.path not in ('/preview', '/schedule', '/start', '/assets/status', '/assets/preview', '/assets/schedule'):
+        if self.path not in ('/preview', '/schedule', '/apply', '/start', '/assets/status', '/assets/preview', '/assets/schedule'):
             self.respond(404, {'error': 'Unknown endpoint'})
             return
         try:
@@ -56,8 +56,10 @@ class Handler(BaseHTTPRequestHandler):
                 body = json.loads(self.rfile.read(size))
                 if self.path.startswith('/assets/'):
                     output = self.handle_assets(body)
+                elif self.path == '/preview':
+                    output = self.server.worker.preview(body)
                 else:
-                    output = self.server.worker.preview(body) if self.path == '/preview' else self.server.worker.schedule(body)
+                    output = self.server.worker.schedule(body, immediate=self.path == '/apply')
         except (ValueError, KeyError) as error:
             self.respond(400, {'error': str(error)})
             return
