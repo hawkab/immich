@@ -73,6 +73,7 @@ test('retains album selections across search and applies the draft in one reques
   await button('apply_now').click();
 
   await expect.element(page.getByRole('progressbar')).toHaveValue(4);
+  await expect.element(page.getByText(key('protected_files'))).not.toBeInTheDocument();
   expect(requests.mock.calls.filter(([path]) => path.endsWith('/apply') || path.endsWith('/start'))).toEqual([
     ['/api/admin/media-encryption/apply', { ...rule, all: false, albumIds: [first.id, second.id].sort() }],
   ]);
