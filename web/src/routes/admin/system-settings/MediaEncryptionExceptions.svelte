@@ -10,14 +10,20 @@
   import { getAssetMediaUrl } from '#lib/utils.ts';
   import { readEncryptionIds } from '#lib/utils/media-encryption.ts';
   import { AssetMediaSize } from '@immich/sdk';
-  import { Alert, Button, modalManager } from '@immich/ui';
+  import { Alert, Button } from '@immich/ui';
   import { createQuery } from '@tanstack/svelte-query';
+  import { tick } from 'svelte';
   import { t } from 'svelte-i18n';
 
   let open = $state(false);
   let links = $state('');
   let busy = $state(false);
   let error = $state('');
+  let gallery = $state<{
+    component: typeof import('#lib/modals/MediaEncryptionPickerModal.svelte').default;
+    excludedIds: string[];
+  }>();
+  const galleryButtonId = $props.id();
   const list = createQuery(() => ({ ...getEncryptionExceptions(), enabled: open }));
   const selection = $derived(readEncryptionIds(links));
   const entries = $derived(list.data?.toSorted((a, b) => a.name.localeCompare(b.name)));
@@ -29,10 +35,24 @@
   const ready = $derived(!!preview.data && !preview.isError && !preview.isFetching && !selection.invalid);
 
   async function openGallery() {
-    if (!entries) return;
+    if (!entries || busy) return;
     const excludedIds = entries.map(({ id }) => id);
-    const { default: MediaEncryptionPickerModal } = await import('#lib/modals/MediaEncryptionPickerModal.svelte');
-    await modalManager.show(MediaEncryptionPickerModal, { excludedIds });
+    busy = true;
+    error = '';
+    try {
+      const { default: component } = await import('#lib/modals/MediaEncryptionPickerModal.svelte');
+      gallery = { component, excludedIds };
+    } catch (issue) {
+      error = (issue as Error).message;
+    } finally {
+      busy = false;
+    }
+  }
+
+  async function closeGallery() {
+    gallery = undefined;
+    await tick();
+    document.getElementById(galleryButtonId)?.focus();
   }
 
   async function save(selected: string[], mode: EncryptionMode) {
@@ -62,7 +82,9 @@
           {$t('admin.media_encryption_refresh')}
         </Button>
       {:else if entries}
-        <Button disabled={busy} onclick={openGallery}>{$t('admin.media_encryption_gallery_open')}</Button>
+        <Button id={galleryButtonId} disabled={busy} onclick={openGallery}
+          >{$t('admin.media_encryption_gallery_open')}</Button
+        >
         {#if entries.length}
           <ul class="max-h-64 divide-y divide-immich-fg/10 overflow-y-auto dark:divide-immich-dark-fg/10">
             {#each entries as entry (entry.id)}
@@ -133,3 +155,7 @@
     </div>
   {/if}
 </details>
+
+{#if gallery}
+  <gallery.component excludedIds={gallery.excludedIds} onClose={closeGallery} />
+{/if}

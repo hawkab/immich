@@ -1,6 +1,5 @@
 import AssetMediaEncryption from '#lib/components/asset-viewer/AssetMediaEncryption.svelte';
 import { authManager } from '#lib/managers/auth-manager.svelte.ts';
-import MediaEncryptionPickerModal from '#lib/modals/MediaEncryptionPickerModal.svelte';
 import { queryClient } from '#lib/queries/client.ts';
 import { factory } from '#test/unit/factories.ts';
 import { test } from '#test/unit/fixtures.ts';
@@ -74,12 +73,16 @@ test('picks an eligible day group and partner video as one exception batch', asy
       },
     }),
   });
-  const requests = vi.fn(() => estimate);
-  mockInternal(requests);
-  const onClose = vi.fn();
-  await render(QueryComponentHost, {
-    props: { component: MediaEncryptionPickerModal, props: { onClose, excludedIds: [ids[1]] }, client: queryClient },
+  const requests = vi.fn((path: string) => {
+    if (path.endsWith('/exceptions')) return [{ id: ids[1], name: 'Already excluded.jpg', phase: 'complete' }];
+    return path.endsWith('/preview') ? estimate : status;
   });
+  mockInternal(requests);
+  await render(QueryComponentHost, {
+    props: { component: MediaEncryptionSettings, props: {}, client: queryClient },
+  });
+  await page.getByText(key('exceptions'), { exact: true }).click();
+  await button('gallery_open').click();
   const tile = (id: string) =>
     [...document.querySelectorAll<HTMLElement>(`[data-asset="${id}"]`)].find((element) =>
       element.checkVisibility({ visibilityProperty: true }),
@@ -91,7 +94,8 @@ test('picks an eligible day group and partner video as one exception batch', asy
   await page.getByRole('button', { name: 'selected · 2' }).click();
   await expect.poll(() => !!tile(ids[0]) && !!tile(ids[2]) && !tile(ids[1])).toBe(true);
   await page.getByRole('button', { name: key('exception_add') + ' · 2' }).click();
-  await expect.poll(() => onClose.mock.calls.length).toBe(1);
+  await expect.element(page.getByRole('dialog')).not.toBeInTheDocument();
+  await expect.element(button('gallery_open')).toHaveFocus();
   expect(requests).toHaveBeenCalledWith('/api/media-encryption/assets/schedule', {
     assetIds: [ids[0], ids[2]],
     mode: 'plaintext',
