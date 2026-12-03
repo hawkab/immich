@@ -42,6 +42,12 @@ export type EncryptionFile = {
   state: 'encrypted' | 'plaintext' | 'missing';
 };
 
+export type EncryptionException = {
+  id: string;
+  name: string;
+  phase?: EncryptionProgress['phase'] | 'encrypted';
+};
+
 export type EncryptionEstimate = {
   encryptFiles: number;
   decryptFiles: number;
@@ -79,7 +85,9 @@ export const getLibraryEncryptionStatus = () =>
 export const getEncryptionExceptions = () =>
   queryOptions({
     queryKey: ['media-encryption', 'library', 'exceptions'],
-    queryFn: ({ signal }) => request<{ id: string; name: string }[]>(library + '/exceptions', undefined, signal),
+    queryFn: ({ signal }) => request<EncryptionException[]>(library + '/exceptions', undefined, signal),
+    refetchInterval: ({ state }) =>
+      state.data?.some(({ phase }) => phase === 'running' || phase === 'scheduled') ? 3000 : false,
     retry: false,
   });
 

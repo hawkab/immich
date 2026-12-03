@@ -53,6 +53,7 @@
     onEscape?: () => void;
     children?: Snippet;
     empty?: Snippet;
+    selectionStatus?: (asset: TimelineAsset) => string | undefined;
     customThumbnailLayout?: Snippet<[TimelineAsset]>;
     onThumbnailClick?: (
       asset: TimelineAsset,
@@ -85,6 +86,7 @@
     onEscape = () => {},
     children,
     empty,
+    selectionStatus,
     customThumbnailLayout,
     onThumbnailClick,
   }: Props = $props();
@@ -376,10 +378,13 @@
   };
 
   const handleSelectAsset = (asset: TimelineAsset) => {
-    if (!timelineManager.albumAssets.has(asset.id)) {
+    if (!timelineManager.albumAssets.has(asset.id) && !selectionStatus?.(asset)) {
       assetInteraction.selectAsset(asset);
     }
   };
+
+  const selectable = (assets: TimelineAsset[]) =>
+    selectionStatus ? assets.filter((asset) => !selectionStatus?.(asset)) : assets;
 
   let lastAssetMouseEvent: TimelineAsset | null = $state(null);
 
@@ -392,14 +397,19 @@
 
   const handleGroupSelect = (timelineDay: TimelineDay, assets: TimelineAsset[]) => {
     const group = timelineDay.groupTitle;
-    if (assetInteraction.selectedGroup.has(group)) {
+    const candidates = selectable(assets);
+    if (!candidates.length) return;
+    const allSelected = selectionStatus
+      ? candidates.every(({ id }) => assetInteraction.hasSelectedAsset(id))
+      : assetInteraction.selectedGroup.has(group);
+    if (allSelected) {
       assetInteraction.removeGroupFromMultiselectGroup(group);
-      for (const asset of assets) {
+      for (const asset of candidates) {
         assetInteraction.removeAssetFromMultiselectGroup(asset.id);
       }
     } else {
       assetInteraction.addGroupToMultiselectGroup(group);
-      for (const asset of assets) {
+      for (const asset of candidates) {
         handleSelectAsset(asset);
       }
     }
@@ -408,7 +418,7 @@
   };
 
   const onSelectAssets = async (asset: TimelineAsset) => {
-    if (!asset) {
+    if (!asset || selectionStatus?.(asset)) {
       return;
     }
     onSelect(asset);
@@ -470,7 +480,7 @@
         // Split month group into day groups and check each group
         for (const timelineDay of timelineMonth.timelineDays) {
           const timelineDayTitle = timelineDay.groupTitle;
-          if (timelineDay.getAssets().every((a) => assetInteraction.hasSelectedAsset(a.id))) {
+          if (selectable(timelineDay.getAssets()).every((a) => assetInteraction.hasSelectedAsset(a.id))) {
             assetInteraction.addGroupToMultiselectGroup(timelineDayTitle);
           } else {
             assetInteraction.removeGroupFromMultiselectGroup(timelineDayTitle);
@@ -493,7 +503,7 @@
     }
 
     const assets = assetsSnapshot(await timelineManager.retrieveRange(startAsset, endAsset));
-    assetInteraction.setAssetSelectionCandidates(assets);
+    assetInteraction.setAssetSelectionCandidates(selectable(assets));
   };
 
   $effect(() => {
@@ -532,12 +542,13 @@
     void onSelectAssets(asset);
 
     // Check if all assets are selected in a group to toggle the group selection's icon
-    let selectedAssetsInGroupCount = assetsInTimelineDay.filter(({ id }) =>
+    const selectableAssets = selectable(assetsInTimelineDay);
+    const selectedAssetsInGroupCount = selectableAssets.filter(({ id }) =>
       assetInteraction.hasSelectedAsset(id),
     ).length;
 
     // if all assets are selected in a group, add the group to selected group
-    if (selectedAssetsInGroupCount === assetsInTimelineDay.length) {
+    if (selectableAssets.length && selectedAssetsInGroupCount === selectableAssets.length) {
       assetInteraction.addGroupToMultiselectGroup(groupTitle);
     } else {
       assetInteraction.removeGroupFromMultiselectGroup(groupTitle);
@@ -576,12 +587,14 @@
   }}
 />
 
-<TimelineKeyboardActions
-  scrollToAsset={(asset) => scrollToAsset(asset) ?? false}
-  {timelineManager}
-  {assetInteraction}
-  {onEscape}
-/>
+{#if !selectionStatus}
+  <TimelineKeyboardActions
+    scrollToAsset={(asset) => scrollToAsset(asset) ?? false}
+    {timelineManager}
+    {assetInteraction}
+    {onEscape}
+  />
+{/if}
 
 {#if timelineManager.months.length > 0}
   <Scrubber
@@ -657,6 +670,7 @@
             {assetInteraction}
             {customThumbnailLayout}
             {singleSelect}
+            selectableAssets={selectionStatus ? selectable : undefined}
             {timelineMonth}
             manager={timelineManager}
             onTimelineDaySelect={handleGroupSelect}
@@ -666,14 +680,19 @@
               {const isAssetSelected = $derived(
                 assetInteraction.hasSelectedAsset(asset.id) || timelineManager.albumAssets.has(asset.id),
               )}
-              {const isAssetDisabled = $derived(timelineManager.albumAssets.has(asset.id))}
+              {const status = $derived(selectionStatus?.(asset))}
+              {const isAssetDisabled = $derived(timelineManager.albumAssets.has(asset.id) || !!status)}
               <Thumbnail
                 showStackedIcon={withStacked}
                 {showArchiveIcon}
                 {asset}
                 {albumUsers}
                 {groupIndex}
+                selectionLabel={status}
+                showSelection={!!selectionStatus}
+                disableLinkMouseOver={!!selectionStatus}
                 onClick={(asset) => {
+                  if (isAssetDisabled) return;
                   if (typeof onThumbnailClick === 'function') {
                     onThumbnailClick(asset, timelineManager, timelineDay, _onClick);
                   } else {
@@ -688,7 +707,7 @@
                   void onSelectAssets(asset);
                 }}
                 onMouseEvent={() => handleSelectAssetCandidates(asset)}
-                onPreview={isSelectionMode || assetInteraction.selectionActive
+                onPreview={!selectionStatus && (isSelectionMode || assetInteraction.selectionActive)
                   ? (asset) => void navigate({ targetRoute: 'current', assetId: asset.id })
                   : undefined}
                 selected={isAssetSelected}

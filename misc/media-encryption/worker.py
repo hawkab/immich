@@ -11,7 +11,7 @@ import re
 import threading
 import uuid
 
-from catalog import catalog, inspect_selection, plaintext_exceptions, plan, scoped_ids
+from catalog import catalog, inspect_exceptions, inspect_selection, plan, scoped_ids
 from fscrypt_store import SourceChanged, policy
 from media_rewrite import LegacyMediaRewriter, MediaBatch, atomic_json
 from media_rules import DEFAULT_RULE, apply_overrides, batches, estimate, validate_rule
@@ -94,7 +94,10 @@ class Worker:
         return {**coverage, **estimate(changes, space.f_frsize), 'freeBytes': space.f_bavail * space.f_frsize}
 
     def exceptions(self):
-        return plaintext_exceptions(self.database, self.configuration().get('assetOverrides', {}))
+        with self.lock:
+            config = self.configuration()
+            phase = self.status()['phase']
+        return list(inspect_exceptions(self.root, self.database, config.get('assetOverrides', {}), self.key_policy, phase))
 
     def inspect_assets(self, ids, mode=None):
         with self.lock:

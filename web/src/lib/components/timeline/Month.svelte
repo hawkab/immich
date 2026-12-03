@@ -12,6 +12,7 @@
   import { Icon } from '@immich/ui';
   import { mdiCheckCircle, mdiCircleOutline } from '@mdi/js';
   import type { Snippet } from 'svelte';
+  import { t } from 'svelte-i18n';
 
   type Props = {
     thumbnail: Snippet<
@@ -26,6 +27,7 @@
     >;
     customThumbnailLayout?: Snippet<[TimelineAsset]>;
     singleSelect: boolean;
+    selectableAssets?: (assets: TimelineAsset[]) => TimelineAsset[];
     assetInteraction: AssetMultiSelectManager;
     timelineMonth: TimelineMonth;
     manager: VirtualScrollManager;
@@ -35,6 +37,7 @@
     thumbnail: thumbnailWithGroup,
     customThumbnailLayout,
     singleSelect,
+    selectableAssets,
     assetInteraction,
     timelineMonth,
     manager,
@@ -75,20 +78,28 @@
       style:width={timelineDay.width + 'px'}
     >
       {#if !singleSelect}
-        {const isTimelineDaySelected = $derived(assetInteraction.selectedGroup.has(timelineDay.groupTitle))}
-        <div
-          class="w-0 overflow-hidden transition-all duration-200 ease-out hover:cursor-pointer"
-          class:w-8={hoveredTimelineDay === timelineDay.groupTitle || isTimelineDaySelected}
+        {const candidates = $derived(selectableAssets?.(timelineDay.getAssets()))}
+        {const isTimelineDaySelected = $derived(
+          candidates
+            ? candidates.length > 0 && candidates.every(({ id }) => assetInteraction.hasSelectedAsset(id))
+            : assetInteraction.selectedGroup.has(timelineDay.groupTitle),
+        )}
+        <button
+          type="button"
+          class="w-0 shrink-0 overflow-hidden transition-all duration-200 ease-out hover:cursor-pointer focus-visible:w-8"
+          class:w-8={!!selectableAssets || hoveredTimelineDay === timelineDay.groupTitle || isTimelineDaySelected}
           data-testid="select-day"
+          aria-label={`${$t('select_all')} · ${timelineDay.groupTitle}`}
+          aria-pressed={isTimelineDaySelected}
+          disabled={candidates?.length === 0}
           onclick={() => onTimelineDaySelect(timelineDay, assetsSnapshot(timelineDay.getAssets()))}
-          onkeydown={() => onTimelineDaySelect(timelineDay, assetsSnapshot(timelineDay.getAssets()))}
         >
           {#if isTimelineDaySelected}
             <Icon icon={mdiCheckCircle} size="24" class="text-primary" />
           {:else}
             <Icon icon={mdiCircleOutline} size="24" class="text-light-500" />
           {/if}
-        </div>
+        </button>
       {/if}
 
       <span class="w-full truncate first-letter:capitalize" title={getTimelineDayFullDate(timelineDay)}>

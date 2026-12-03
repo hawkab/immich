@@ -73,11 +73,18 @@ def plaintext_exceptions(database, overrides):
     query = '''
 BEGIN READ ONLY;
 WITH excluded AS (
-  SELECT id, "originalFileName" AS name, "livePhotoVideoId" AS video
+  SELECT id, "originalFileName" AS name, "livePhotoVideoId" AS video, "originalPath" AS original
   FROM asset
   WHERE "libraryId" IS NULL AND id = ANY ('{%s}'::uuid[])
 )
-SELECT coalesce(jsonb_agg(jsonb_build_object('id', e.id, 'name', e.name)), '[]')
+SELECT coalesce(jsonb_agg(jsonb_build_object(
+  'id', e.id,
+  'name', e.name,
+  'paths', ARRAY[e.original]
+    || ARRAY(SELECT companion.original FROM excluded companion WHERE companion.id = e.video)
+    || ARRAY(SELECT path FROM asset_file WHERE "assetId" = e.id OR
+             "assetId" IN (SELECT id FROM excluded companion WHERE companion.id = e.video))
+)), '[]')
 FROM excluded e
 WHERE NOT EXISTS (SELECT 1 FROM excluded photo WHERE photo.video = e.id);
 COMMIT;
@@ -128,6 +135,22 @@ def inspect_paths(root, wanted, key_policy, file_states=None):
         if (actual is not None) != encrypted:
             changes.append((path, encrypted, info.st_size, info.st_blocks * 512))
     return changes, {'managedFiles': checked, 'encryptedFiles': encrypted_files, 'missingFiles': missing}
+
+
+def inspect_exceptions(root, database, overrides, key_policy, worker_phase):
+    entries = plaintext_exceptions(database, overrides)
+    paths_by_id = {entry['id']: {relative_path(path) for path in entry['paths']} for entry in entries}
+    states = {}
+    inspect_paths(root, {path: False for paths in paths_by_id.values() for path in paths}, key_policy, states)
+    for entry in entries:
+        actual = {states.get(path, 'missing') for path in paths_by_id[entry['id']]}
+        if 'missing' in actual:
+            phase = 'error'
+        elif 'encrypted' not in actual:
+            phase = 'complete'
+        else:
+            phase = 'encrypted' if worker_phase == 'complete' else worker_phase
+        yield {'id': entry['id'], 'name': entry['name'], 'phase': phase}
 
 
 def inspect_selection(root, database, rule, key_policy, overrides, ids, mode):

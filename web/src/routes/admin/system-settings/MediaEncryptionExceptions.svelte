@@ -7,8 +7,10 @@
     type EncryptionMode,
   } from '#lib/queries/media-encryption.query.ts';
   import { Route } from '#lib/route.ts';
+  import { getAssetMediaUrl } from '#lib/utils.ts';
   import { readEncryptionIds } from '#lib/utils/media-encryption.ts';
-  import { Alert, Button } from '@immich/ui';
+  import { AssetMediaSize } from '@immich/sdk';
+  import { Alert, Button, modalManager } from '@immich/ui';
   import { createQuery } from '@tanstack/svelte-query';
   import { t } from 'svelte-i18n';
 
@@ -25,6 +27,13 @@
     enabled: open && !!entries && !selection.invalid && ids.length > 0,
   }));
   const ready = $derived(!!preview.data && !preview.isError && !preview.isFetching && !selection.invalid);
+
+  async function openGallery() {
+    if (!entries) return;
+    const excludedIds = entries.map(({ id }) => id);
+    const { default: MediaEncryptionPickerModal } = await import('#lib/modals/MediaEncryptionPickerModal.svelte');
+    await modalManager.show(MediaEncryptionPickerModal, { excludedIds });
+  }
 
   async function save(selected: string[], mode: EncryptionMode) {
     if (busy) return;
@@ -53,6 +62,7 @@
           {$t('admin.media_encryption_refresh')}
         </Button>
       {:else if entries}
+        <Button disabled={busy} onclick={openGallery}>{$t('admin.media_encryption_gallery_open')}</Button>
         {#if entries.length}
           <ul class="max-h-64 divide-y divide-immich-fg/10 overflow-y-auto dark:divide-immich-dark-fg/10">
             {#each entries as entry (entry.id)}
@@ -61,8 +71,23 @@
                   href={Route.viewAsset({ id: entry.id })}
                   target="_blank"
                   rel="noopener"
-                  class="min-w-0 text-sm wrap-break-word text-primary underline underline-offset-2">{entry.name}</a
+                  class="flex min-w-0 items-center gap-2 text-sm wrap-break-word text-primary"
                 >
+                  <img
+                    class="size-10 shrink-0 rounded object-cover"
+                    src={getAssetMediaUrl({ id: entry.id, size: AssetMediaSize.Thumbnail })}
+                    alt=""
+                    loading="lazy"
+                  />
+                  <span class="min-w-0">
+                    <span class="block underline underline-offset-2">{entry.name}</span>
+                    {#if entry.phase}
+                      <span class="block text-xs text-immich-fg/75 dark:text-immich-dark-fg/75"
+                        >{$t(`admin.media_encryption_exception_phase_${entry.phase}`)}</span
+                      >
+                    {/if}
+                  </span>
+                </a>
                 <Button
                   color="secondary"
                   disabled={busy}
@@ -77,7 +102,8 @@
         {:else}
           <p class="text-sm">{$t('admin.media_encryption_exceptions_empty')}</p>
         {/if}
-        <div class="space-y-2 border-t border-immich-fg/15 pt-3 dark:border-immich-dark-fg/20">
+        <details class="space-y-2 border-t border-immich-fg/15 pt-3 dark:border-immich-dark-fg/20">
+          <summary class="cursor-pointer text-sm text-primary">{$t('admin.media_encryption_by_link')}</summary>
           <label class="flex flex-col gap-1 text-sm">
             {$t('admin.media_encryption_exception_links')}
             <textarea
@@ -100,7 +126,7 @@
           <Button disabled={busy || !ids.length || !ready} onclick={() => save(ids, 'plaintext')}>
             {$t('admin.media_encryption_exception_add')}
           </Button>
-        </div>
+        </details>
       {:else}
         <p role="status">{$t('loading')}</p>
       {/if}

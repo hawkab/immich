@@ -1,11 +1,15 @@
 import AssetMediaEncryption from '#lib/components/asset-viewer/AssetMediaEncryption.svelte';
+import { authManager } from '#lib/managers/auth-manager.svelte.ts';
+import MediaEncryptionPickerModal from '#lib/modals/MediaEncryptionPickerModal.svelte';
 import { queryClient } from '#lib/queries/client.ts';
 import { factory } from '#test/unit/factories.ts';
 import { test } from '#test/unit/fixtures.ts';
 import QueryComponentHost from '#test/unit/mocks/QueryComponentHost.svelte';
+import { AssetVisibility } from '@immich/sdk';
 import { afterEach, expect, vi } from 'vitest';
 import { render } from 'vitest-browser-svelte';
-import { page } from 'vitest/browser';
+import { page, userEvent } from 'vitest/browser';
+import '../../../app.css';
 import MediaEncryptionSettings from './MediaEncryptionSettings.svelte';
 
 const key = (part: string) => 'admin.media_encryption_' + part;
@@ -26,8 +30,73 @@ function mockInternal(run: (path: string, body: unknown) => object | Promise<obj
 }
 
 afterEach(() => {
+  authManager.reset();
   vi.restoreAllMocks();
   queryClient.clear();
+});
+
+test('picks an eligible day group and partner video as one exception batch', async ({ api, data }) => {
+  authManager.setUser(data.user);
+  authManager.setPreferences(factory.preferences());
+  const partner = factory.user();
+  const other = factory.user();
+  const ids = [
+    '7d97409f-d330-4107-891c-ad521f4212a9',
+    '7d97409f-d330-4107-891c-ad521f4212aa',
+    '7d97409f-d330-4107-891c-ad521f4212ab',
+    '7d97409f-d330-4107-891c-ad521f4212ac',
+  ];
+  const dates = ['2026-03-05', '2026-03-05', '2026-03-01', '2026-03-01'].map((day) => day + 'T12:00:00Z');
+  api.on({
+    getPartners: () => ({
+      json: [
+        { ...partner, canEdit: true },
+        { ...other, canEdit: false },
+      ],
+    }),
+    getTimeBuckets: () => ({ json: [{ timeBucket: '2026-03-01', count: ids.length }] }),
+    getTimeBucket: () => ({
+      json: {
+        id: ids,
+        ownerId: [data.user.id, data.user.id, partner.id, other.id],
+        ratio: ids.map(() => 1.5),
+        visibility: ids.map(() => AssetVisibility.Timeline),
+        isFavorite: ids.map(() => false),
+        isTrashed: ids.map(() => false),
+        isImage: [true, true, false, false],
+        thumbhash: ids.map(() => null),
+        createdAt: dates,
+        fileCreatedAt: dates,
+        localOffsetHours: ids.map(() => 0),
+        duration: [null, null, 2000, 1000],
+        projectionType: ids.map(() => null),
+        livePhotoVideoId: ids.map(() => null),
+      },
+    }),
+  });
+  const requests = vi.fn(() => estimate);
+  mockInternal(requests);
+  const onClose = vi.fn();
+  await render(QueryComponentHost, {
+    props: { component: MediaEncryptionPickerModal, props: { onClose, excludedIds: [ids[1]] }, client: queryClient },
+  });
+  const tile = (id: string) =>
+    [...document.querySelectorAll<HTMLElement>(`[data-asset="${id}"]`)].find((element) =>
+      element.checkVisibility({ visibilityProperty: true }),
+    );
+  await expect.element(page.getByText(key('gallery_excluded'), { exact: true })).toBeVisible();
+  await expect.element(page.getByText(key('gallery_unavailable'), { exact: true })).toBeVisible();
+  await page.getByTestId('select-day').first().click();
+  await userEvent.click(tile(ids[2])!);
+  await page.getByRole('button', { name: 'selected · 2' }).click();
+  await expect.poll(() => !!tile(ids[0]) && !!tile(ids[2]) && !tile(ids[1])).toBe(true);
+  await page.getByRole('button', { name: key('exception_add') + ' · 2' }).click();
+  await expect.poll(() => onClose.mock.calls.length).toBe(1);
+  expect(requests).toHaveBeenCalledWith('/api/media-encryption/assets/schedule', {
+    assetIds: [ids[0], ids[2]],
+    mode: 'plaintext',
+    immediate: true,
+  });
 });
 
 test('shows finished coverage and cancels a preview without writing a rule', async () => {
@@ -143,6 +212,8 @@ test('adds an exception by link then restores the library rule', async () => {
   await render(QueryComponentHost, { props: { component: MediaEncryptionSettings, props: {}, client: queryClient } });
   await page.getByText(key('exceptions'), { exact: true }).click();
   await expect.element(page.getByText(key('exceptions_empty'))).toBeVisible();
+  await expect.element(button('gallery_open')).toBeVisible();
+  await page.getByText(key('by_link'), { exact: true }).click();
   await page.getByRole('textbox', { name: key('exception_links') }).fill('https://immich.example/photos/' + id);
   await expect.element(button('exception_add')).toBeEnabled();
   await button('exception_add').click();

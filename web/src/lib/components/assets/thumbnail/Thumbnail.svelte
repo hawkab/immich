@@ -15,6 +15,7 @@
     mdiArchiveArrowDownOutline,
     mdiCameraBurst,
     mdiCheckCircle,
+    mdiCircleOutline,
     mdiFileGifBox,
     mdiHeart,
     mdiMagnifyPlusOutline,
@@ -36,6 +37,8 @@
     thumbnailHeight?: number;
     selected?: boolean;
     selectionCandidate?: boolean;
+    selectionLabel?: string;
+    showSelection?: boolean;
     disabled?: boolean;
     disableLinkMouseOver?: boolean;
     readonly?: boolean;
@@ -58,6 +61,8 @@
     thumbnailHeight = undefined,
     selected = false,
     selectionCandidate = false,
+    selectionLabel,
+    showSelection = false,
     disabled = false,
     disableLinkMouseOver = false,
     readonly = false,
@@ -101,7 +106,7 @@
   };
 
   const handleClick = (e: MouseEvent) => {
-    if (e.ctrlKey || e.metaKey) {
+    if (!disableLinkMouseOver && (e.ctrlKey || e.metaKey)) {
       window.open(currentUrlReplaceAssetId(asset.id), '_blank');
       return;
     }
@@ -393,7 +398,12 @@
     {/if}
 
     <!-- Select asset button  -->
-    {#if !readonly && (mouseOver || selected || selectionCandidate)}
+    {#if selectionLabel}
+      <span class="absolute end-2 top-2 z-2 rounded-md bg-black/75 px-1.5 py-0.5 text-xs text-white">
+        {selectionLabel}
+      </span>
+    {/if}
+    {#if !readonly && (showSelection || mouseOver || selected || selectionCandidate)}
       <button
         type="button"
         onclick={onIconClickedHandler}
@@ -401,6 +411,7 @@
         role="checkbox"
         tabindex={-1}
         aria-checked={selected}
+        aria-label={selectionLabel ?? (showSelection ? $getAltText(asset) : undefined)}
         {disabled}
       >
         {#if disabled}
@@ -410,7 +421,11 @@
             <Icon icon={mdiCheckCircle} size="24" class="text-primary" />
           </div>
         {:else}
-          <Icon icon={mdiCheckCircle} size="24" class="text-white/80 group-hover/select:text-white" />
+          <Icon
+            icon={showSelection ? mdiCircleOutline : mdiCheckCircle}
+            size="24"
+            class="text-white/80 group-hover/select:text-white"
+          />
         {/if}
       </button>
     {/if}

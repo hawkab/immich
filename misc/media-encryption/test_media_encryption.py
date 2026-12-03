@@ -5,7 +5,7 @@ import tempfile
 import unittest
 from unittest.mock import patch
 
-from catalog import inspect_selection, plaintext_exceptions
+from catalog import inspect_exceptions, inspect_selection, plaintext_exceptions
 from fscrypt_store import digest, identity
 from media_rewrite import LegacyMediaRewriter, MediaBatch, atomic_json, managed_path
 from media_rules import Asset, DEFAULT_RULE, apply_overrides, estimate, include_motion, select, validate_rule, wanted_paths
@@ -181,6 +181,25 @@ class WorkerSelectionTests(unittest.TestCase):
         self.assertEqual(database, 'db')
         self.assertIn(excluded, query)
         self.assertNotIn(encrypted, query)
+
+    def test_exception_status_waits_for_the_original_and_its_preview(self):
+        rows = [{'id': 'photo', 'name': 'photo.jpg', 'paths': ['/data/upload/photo.jpg', '/data/thumbs/preview.jpg']}]
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            for name in ('upload/photo.jpg', 'thumbs/preview.jpg'):
+                path = root / name
+                path.parent.mkdir(exist_ok=True)
+                path.touch()
+            preview_inode = (root / 'thumbs/preview.jpg').stat().st_ino
+            with patch('catalog.plaintext_exceptions', return_value=rows), patch('catalog.descriptor_policy') as policy:
+                policy.side_effect = lambda fd: b'key' if os.fstat(fd).st_ino == preview_inode else None
+                self.assertEqual(list(inspect_exceptions(root, 'db', {}, b'key', 'scheduled'))[0]['phase'], 'scheduled')
+                self.assertEqual(list(inspect_exceptions(root, 'db', {}, b'key', 'running'))[0]['phase'], 'running')
+                policy.side_effect = None
+                policy.return_value = None
+                self.assertEqual(list(inspect_exceptions(root, 'db', {}, b'key', 'running'))[0]['phase'], 'complete')
+                (root / 'thumbs/preview.jpg').unlink()
+                self.assertEqual(list(inspect_exceptions(root, 'db', {}, b'key', 'complete'))[0]['phase'], 'error')
 
     def test_partner_operation_preserves_the_global_rule_and_schedule(self):
         with tempfile.TemporaryDirectory() as directory:

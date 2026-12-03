@@ -75,7 +75,7 @@ export class MediaEncryptionController {
   @Get('exceptions')
   @Authenticated({ admin: true, permission: Permission.AdminConfigRead })
   async exceptions(@Auth() auth: AuthDto) {
-    const entries = await callControl<{ id: string; name: string }[]>('/exceptions', 'GET');
+    const entries = await callControl<{ id: string; name: string; phase: string }[]>('/exceptions', 'GET');
     const visible = await checkAccess(this.access, {
       auth,
       permission: Permission.AssetEditGet,
