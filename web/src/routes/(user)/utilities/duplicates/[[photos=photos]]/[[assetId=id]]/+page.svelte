@@ -4,8 +4,9 @@
   import { assetViewerManager } from '#lib/managers/asset-viewer-manager.svelte.ts';
   import { languageManager } from '#lib/managers/language-manager.svelte.ts';
   import ShortcutsModal from '#lib/modals/ShortcutsModal.svelte';
-  import { createPreloadedQuery } from '#lib/queries/client.ts';
+  import { createPreloadedQuery, queryClient } from '#lib/queries/client.ts';
   import { getUserConfigQuery } from '#lib/queries/config-user.query.ts';
+  import { DUPLICATE_CANDIDATES, getDuplicateCandidatesQuery } from '#lib/queries/duplicate-candidates.query.ts';
   import { Route } from '#lib/route.ts';
   import { locale } from '#lib/stores/preferences.store.ts';
   import { handleError } from '#lib/utils/handle-error.ts';
@@ -20,6 +21,7 @@
     mdiPageLast,
     mdiTrashCanOutline,
   } from '@mdi/js';
+  import { createQuery } from '@tanstack/svelte-query';
   import { t } from 'svelte-i18n';
   import { goto } from '$app/navigation';
   import { page } from '$app/state';
@@ -36,6 +38,18 @@
   }
 
   let { data = $bindable() }: Props = $props();
+  const candidateQuery = createQuery(() => ({
+    ...getDuplicateCandidatesQuery(data.mode === 'auto' ? 'content' : data.mode, data.candidates?.page ?? 1),
+    enabled: data.mode !== 'auto',
+  }));
+  const candidates = $derived(data.mode === 'auto' ? undefined : (candidateQuery.data ?? data.candidates));
+
+  async function refreshCandidates() {
+    await queryClient.invalidateQueries({ queryKey: [DUPLICATE_CANDIDATES] });
+    if (data.mode !== 'auto' && candidates && candidates.page > 1 && candidates.groups.length === 0) {
+      await goto(Route.duplicatesUtility({ mode: data.mode, page: candidates.page - 1 }));
+    }
+  }
 
   interface Shortcuts {
     general: ExplainedShortcut[];
@@ -230,7 +244,7 @@
 />
 
 <UserPageLayout
-  title={data.meta.title + ` (${(data.candidates?.totalGroups ?? duplicates.length).toLocaleString($locale)})`}
+  title={data.meta.title + ` (${(candidates?.totalGroups ?? duplicates.length).toLocaleString($locale)})`}
   scrollbar={true}
 >
   {#snippet buttons()}
@@ -278,8 +292,15 @@
       >
     {/each}
   </nav>
-  {#if data.mode !== 'auto' && data.candidates}
-    <DuplicateCandidates data={data.candidates} mode={data.mode} />
+  {#if data.mode !== 'auto' && candidates}
+    {#key data.mode}
+      <DuplicateCandidates
+        data={candidates}
+        mode={data.mode}
+        trashEnabled={config.trash.enabled}
+        onRefresh={refreshCandidates}
+      />
+    {/key}
   {:else}
     <div>
       {#if duplicates && duplicates.length > 0}

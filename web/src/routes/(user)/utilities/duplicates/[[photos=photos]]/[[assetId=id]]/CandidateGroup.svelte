@@ -9,9 +9,28 @@
   import { Button, Text } from '@immich/ui';
   import { t } from 'svelte-i18n';
 
-  let { group }: { group: DuplicateCandidateGroupDto } = $props();
-  let members = $state<AssetResponseDto[]>(group.previews);
-  let offset = $state(group.previews.length);
+  let {
+    group,
+    canSelect,
+    isSelected,
+    onSelect,
+    busy,
+  }: {
+    group: DuplicateCandidateGroupDto;
+    canSelect: (asset: AssetResponseDto) => boolean;
+    isSelected: (id: string) => boolean;
+    onSelect: (asset: AssetResponseDto, checked: boolean) => void;
+    busy: boolean;
+  } = $props();
+  let extraMembers = $state<AssetResponseDto[]>([]);
+  const known = $derived(new Map([...extraMembers, ...group.previews].map((asset) => [asset.id, asset])));
+  const members = $derived(
+    group.assetIds.flatMap((id) => {
+      const asset = known.get(id);
+      return asset ? [asset] : [];
+    }),
+  );
+  const unloaded = $derived(group.assetIds.filter((id) => !known.has(id)));
   let loading = $state(false);
   const reason = $derived(
     {
@@ -29,10 +48,9 @@
     }
     loading = true;
     try {
-      const ids = group.assetIds.slice(offset, offset + 20);
+      const ids = unloaded.slice(0, 20);
       const assets = await Promise.all(ids.map((id) => queryClient.query(getCandidateMemberQuery(id))));
-      members = [...members, ...assets];
-      offset += ids.length;
+      extraMembers = [...extraMembers, ...assets];
     } catch (error) {
       handleError(error, $t('duplicate_candidate_load_error'));
     } finally {
@@ -45,24 +63,40 @@
   <Text class="mb-3">{reason} · {group.assetIds.length}</Text>
   <div class="flex flex-wrap gap-4">
     {#each members as asset (asset.id)}
-      <a href={Route.viewAsset({ id: asset.id })} class="block w-60 overflow-hidden rounded-sm border p-2">
-        <img
-          src={getAssetMediaUrl({ id: asset.id })}
-          alt={asset.originalFileName}
-          class="h-44 w-full object-contain"
-          loading="lazy"
-        />
-        <Text size="small" class="mt-2 break-all">{asset.originalFileName}</Text>
-        <Text size="small" color="muted">
-          {new Date(asset.fileCreatedAt).toLocaleString($locale)} ·
-          {asset.exifInfo?.fileSizeInByte?.toLocaleString($locale) ?? '—'} B
-        </Text>
-      </a>
+      {@const selected = isSelected(asset.id)}
+      <div class={['w-60 max-w-full rounded-lg border p-2', { 'border-primary bg-primary/5': selected }]}>
+        {#if selected || canSelect(asset)}
+          <label class="flex w-fit cursor-pointer items-center gap-2 rounded px-2 py-2 text-sm">
+            <input
+              type="checkbox"
+              class="size-4 accent-primary"
+              aria-label={$t('duplicate_candidate_select', { values: { name: asset.originalFileName } })}
+              checked={selected}
+              disabled={busy}
+              onchange={(event) => onSelect(asset, event.currentTarget.checked)}
+            />
+            {$t('select')}
+          </label>
+        {/if}
+        <a href={Route.viewAsset({ id: asset.id })} class="block overflow-hidden rounded">
+          <img
+            src={getAssetMediaUrl({ id: asset.id })}
+            alt={asset.originalFileName}
+            class="h-44 w-full object-contain"
+            loading="lazy"
+          />
+          <Text size="small" class="mt-2 break-all">{asset.originalFileName}</Text>
+          <Text size="small" color="muted">
+            {new Date(asset.fileCreatedAt).toLocaleString($locale)} ·
+            {asset.exifInfo?.fileSizeInByte?.toLocaleString($locale) ?? '—'} B
+          </Text>
+        </a>
+      </div>
     {/each}
   </div>
-  {#if offset < group.assetIds.length}
-    <Button class="mt-3" size="small" disabled={loading} onclick={loadMore}>
-      {$t('duplicate_candidate_more')} ({offset}/{group.assetIds.length})
+  {#if unloaded.length > 0}
+    <Button class="mt-3" size="small" disabled={loading || busy} onclick={loadMore}>
+      {$t('duplicate_candidate_more')} ({members.length}/{group.assetIds.length})
     </Button>
   {/if}
 </article>
