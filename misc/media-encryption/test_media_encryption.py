@@ -5,6 +5,7 @@ import tempfile
 import unittest
 from unittest.mock import patch
 
+from catalog import inspect_selection, plaintext_exceptions
 from fscrypt_store import digest, identity
 from media_rewrite import LegacyMediaRewriter, MediaBatch, atomic_json, managed_path
 from media_rules import Asset, DEFAULT_RULE, apply_overrides, estimate, include_motion, select, validate_rule, wanted_paths
@@ -147,6 +148,40 @@ class RewriteTests(unittest.TestCase):
 
 
 class WorkerSelectionTests(unittest.TestCase):
+    def test_single_asset_reports_actual_file_policies_and_paths_stay_private(self):
+        row = {'id': 'photo', 'day': '2026-01-01', 'video': None, 'original': '/data/upload/photo.jpg',
+               'files': [['preview', '/data/thumbs/preview.jpg', 'false'],
+                         ['thumbnail', '/data/thumbs/thumbnail.jpg', 'false']]}
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            (root / 'upload').mkdir()
+            (root / 'thumbs').mkdir()
+            (root / 'upload/photo.jpg').touch()
+            (root / 'thumbs/preview.jpg').touch()
+            original_inode = (root / 'upload/photo.jpg').stat().st_ino
+            with patch('catalog.snapshot', return_value={'assets': [row], 'albums': {}}), \
+                    patch('catalog.descriptor_policy',
+                          side_effect=lambda fd: b'key' if os.fstat(fd).st_ino == original_inode else None):
+                _, coverage = inspect_selection(root, 'db', DEFAULT_RULE, b'key', {}, ['photo'], None)
+            self.assertEqual(coverage['managedFiles'], 2)
+            self.assertEqual(coverage['encryptedFiles'], 1)
+            self.assertEqual(coverage['missingFiles'], 1)
+            self.assertEqual(set(coverage['files'][0]), {'assetId', 'kind', 'edited', 'state'})
+            states = {file['kind']: file['state'] for file in coverage['files']}
+            self.assertEqual(states, {'original': 'encrypted', 'preview': 'plaintext', 'thumbnail': 'missing'})
+
+    def test_list_looks_up_only_explicit_plaintext_overrides(self):
+        excluded = '7d97409f-d330-4107-891c-ad521f4212a9'
+        encrypted = '7d97409f-d330-4107-891c-ad521f4212a8'
+        self.assertEqual(plaintext_exceptions('db', {encrypted: True}), [])
+        entries = [{'id': excluded, 'name': 'photo.jpg'}]
+        with patch('catalog.read_catalog', return_value=entries) as read:
+            self.assertEqual(plaintext_exceptions('db', {excluded: False, encrypted: True}), entries)
+        database, query = read.call_args.args
+        self.assertEqual(database, 'db')
+        self.assertIn(excluded, query)
+        self.assertNotIn(encrypted, query)
+
     def test_partner_operation_preserves_the_global_rule_and_schedule(self):
         with tempfile.TemporaryDirectory() as directory:
             root = Path(directory)

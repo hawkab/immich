@@ -11,7 +11,7 @@ import re
 import threading
 import uuid
 
-from catalog import catalog, inspect_selection, plan, scoped_ids
+from catalog import catalog, inspect_selection, plaintext_exceptions, plan, scoped_ids
 from fscrypt_store import SourceChanged, policy
 from media_rewrite import LegacyMediaRewriter, MediaBatch, atomic_json
 from media_rules import DEFAULT_RULE, apply_overrides, batches, estimate, validate_rule
@@ -93,6 +93,9 @@ class Worker:
         space = os.statvfs(self.root)
         return {**coverage, **estimate(changes, space.f_frsize), 'freeBytes': space.f_bavail * space.f_frsize}
 
+    def exceptions(self):
+        return plaintext_exceptions(self.database, self.configuration().get('assetOverrides', {}))
+
     def inspect_assets(self, ids, mode=None):
         with self.lock:
             config = self.configuration()
@@ -117,7 +120,7 @@ class Worker:
         scope = scoped_ids(ids, assets)
         with self.lock:
             config = self.configuration()
-            if not config['rule']['enabled']:
+            if not config['rule']['enabled'] and mode == 'encrypted':
                 raise ValueError('Media encryption is disabled on this server')
             current = config.get('assetOverrides', {})
             updated = apply_overrides(current, scope, mode)

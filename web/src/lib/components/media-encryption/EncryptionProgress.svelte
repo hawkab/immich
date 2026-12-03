@@ -10,7 +10,11 @@
   } from '@mdi/js';
   import { locale, t } from 'svelte-i18n';
 
-  let { status, rule }: { status: EncryptionProgress; rule?: string } = $props();
+  let {
+    status,
+    rule,
+    showCoverage = true,
+  }: { status: EncryptionProgress; rule?: string; showCoverage?: boolean } = $props();
   const number = $derived(new Intl.NumberFormat($locale ?? undefined));
   const full = $derived(!!status.managedFiles && status.encryptedFiles === status.managedFiles);
   const progress = $derived(
@@ -52,7 +56,7 @@
         {$t('admin.media_encryption_coverage')}
       {/if}
     </p>
-    {#if status.phase === 'complete' && status.managedFiles && status.encryptedFiles !== undefined}
+    {#if showCoverage && status.phase === 'complete' && status.managedFiles && status.encryptedFiles !== undefined}
       <p class="text-sm text-immich-fg/70 dark:text-immich-dark-fg/70">
         {$t('admin.media_encryption_protected_files', {
           values: {

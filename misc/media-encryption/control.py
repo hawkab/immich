@@ -33,6 +33,13 @@ class Handler(BaseHTTPRequestHandler):
         pass
 
     def do_GET(self):
+        if self.path == '/exceptions':
+            try:
+                self.respond(200, self.server.worker.exceptions())
+            except Exception as error:
+                print(f'Media encryption exceptions unavailable: {error}', flush=True)
+                self.respond(503, {'error': 'Could not read the library state'})
+            return
         if self.path != '/status':
             self.respond(404, {'error': 'Unknown endpoint'})
             return

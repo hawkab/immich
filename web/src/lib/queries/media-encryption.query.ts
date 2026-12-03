@@ -1,3 +1,4 @@
+import { queryClient } from '#lib/queries/client.ts';
 import { queryOptions } from '@tanstack/svelte-query';
 
 export type EncryptionMode = 'encrypted' | 'plaintext' | 'inherit';
@@ -31,6 +32,14 @@ type AssetStatus = EncryptionProgress & {
   available: boolean;
   mode: EncryptionMode | null;
   remainingFiles: number;
+  files?: EncryptionFile[];
+};
+
+export type EncryptionFile = {
+  assetId: string;
+  kind: 'original' | 'preview' | 'thumbnail' | 'fullsize' | 'sidecar' | 'encoded_video';
+  edited: boolean;
+  state: 'encrypted' | 'plaintext' | 'missing';
 };
 
 export type EncryptionEstimate = {
@@ -67,6 +76,13 @@ export const getLibraryEncryptionStatus = () =>
     retry: false,
   });
 
+export const getEncryptionExceptions = () =>
+  queryOptions({
+    queryKey: ['media-encryption', 'library', 'exceptions'],
+    queryFn: ({ signal }) => request<{ id: string; name: string }[]>(library + '/exceptions', undefined, signal),
+    retry: false,
+  });
+
 export function previewLibraryEncryption(rule: EncryptionRule, signal: AbortSignal) {
   return request<EncryptionEstimate>(library + '/preview', rule, signal);
 }
@@ -94,6 +110,8 @@ export const getAssetEncryptionPreview = (assetIds: string[], mode?: EncryptionM
     retry: false,
   });
 
-export function saveAssetEncryption(assetIds: string[], mode: EncryptionMode, immediate: boolean) {
-  return request(selection + '/schedule', { assetIds, mode, immediate });
+export async function saveAssetEncryption(assetIds: string[], mode: EncryptionMode, immediate: boolean) {
+  const saved = await request(selection + '/schedule', { assetIds, mode, immediate });
+  await queryClient.invalidateQueries({ queryKey: ['media-encryption'] });
+  return saved;
 }

@@ -6,7 +6,7 @@ import type { AuthDto } from 'src/dtos/auth.dto.js';
 import { Permission } from 'src/enum.js';
 import { Auth, Authenticated } from 'src/middleware/auth.guard.js';
 import { AccessRepository } from 'src/repositories/access.repository.js';
-import { requireAccess } from 'src/utils/access.js';
+import { checkAccess, requireAccess } from 'src/utils/access.js';
 
 const mediaEncryptionRule = z.strictObject({
   enabled: z.boolean(),
@@ -25,7 +25,7 @@ function parse<T>(within: z.ZodType<T>, body: unknown): T {
   return result.data;
 }
 
-async function callControl(path: string, method: 'GET' | 'POST', payload?: object): Promise<unknown> {
+async function callControl<T = unknown>(path: string, method: 'GET' | 'POST', payload?: object): Promise<T> {
   const socketPath = process.env.IMMICH_MEDIA_ENCRYPTION_SOCKET;
   if (!socketPath) {
     throw new ServiceUnavailableException('Protected media storage is not initialized');
@@ -64,10 +64,24 @@ async function callControl(path: string, method: 'GET' | 'POST', payload?: objec
 @ApiExcludeController()
 @Controller('admin/media-encryption')
 export class MediaEncryptionController {
+  constructor(private access: AccessRepository) {}
+
   @Get()
   @Authenticated({ admin: true, permission: Permission.AdminConfigRead })
   status() {
     return callControl('/status', 'GET');
+  }
+
+  @Get('exceptions')
+  @Authenticated({ admin: true, permission: Permission.AdminConfigRead })
+  async exceptions(@Auth() auth: AuthDto) {
+    const entries = await callControl<{ id: string; name: string }[]>('/exceptions', 'GET');
+    const visible = await checkAccess(this.access, {
+      auth,
+      permission: Permission.AssetEditGet,
+      ids: entries.map(({ id }) => id),
+    });
+    return entries.filter(({ id }) => visible.has(id));
   }
 
   @Post('preview')

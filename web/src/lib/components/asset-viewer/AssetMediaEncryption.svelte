@@ -1,6 +1,7 @@
 <script lang="ts">
   import EncryptionChoices from '#lib/components/media-encryption/EncryptionChoices.svelte';
   import EncryptionEstimate from '#lib/components/media-encryption/EncryptionEstimate.svelte';
+  import EncryptionFileList from '#lib/components/media-encryption/EncryptionFileList.svelte';
   import EncryptionProgress from '#lib/components/media-encryption/EncryptionProgress.svelte';
   import {
     getAssetEncryptionPreview,
@@ -54,7 +55,6 @@
     error = '';
     try {
       await saveAssetEncryption(assetIds, showing, immediate);
-      await status.refetch();
       draft = undefined;
     } catch (issue) {
       error = (issue as Error).message;
@@ -110,8 +110,12 @@
         <div class="rounded-lg border border-immich-fg/15 p-3 dark:border-immich-dark-fg/20">
           <EncryptionProgress
             status={shownProgress}
+            showCoverage={assetIds.length > 1}
             rule={assetState.mode === null ? $t('admin.media_encryption_asset_mixed') : undefined}
           />
+          {#if assetState.files?.length}
+            <EncryptionFileList files={assetState.files} assetId={assetIds[0]} />
+          {/if}
         </div>
         {#if assetState.available}
           <EncryptionChoices
@@ -133,7 +137,9 @@
           {#if changed}
             <div class="flex flex-wrap gap-2">
               <Button disabled={saving || status.isError || !previewReady} onclick={() => save(true)}>
-                {$t(previewReady && !converts ? 'admin.media_encryption_save_rule' : 'admin.media_encryption_apply_now')}
+                {$t(
+                  previewReady && !converts ? 'admin.media_encryption_save_rule' : 'admin.media_encryption_apply_now',
+                )}
               </Button>
               {#if converts}
                 <Button

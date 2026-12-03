@@ -10,6 +10,7 @@
   import { createQuery } from '@tanstack/svelte-query';
   import { tick } from 'svelte';
   import { t } from 'svelte-i18n';
+  import MediaEncryptionExceptions from './MediaEncryptionExceptions.svelte';
   import MediaEncryptionRuleEditor from './MediaEncryptionRuleEditor.svelte';
 
   const query = createQuery(getLibraryEncryptionStatus);
@@ -103,6 +104,7 @@
     {#if editing}
       <MediaEncryptionRuleEditor saved={editing} {busy} onSave={save} onCancel={cancelEdit} />
     {/if}
+    <MediaEncryptionExceptions />
   {:else if query.isPending}
     <p role="status">{$t('loading')}</p>
   {/if}

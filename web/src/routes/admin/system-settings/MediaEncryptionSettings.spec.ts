@@ -80,8 +80,21 @@ test('retains album selections across search and applies the draft in one reques
 });
 
 test('shows storage state before editing and queues a selected file rule', async () => {
-  let asset = { ...status, mode: 'inherit', available: true, remainingFiles: 0 };
   const id = '7d97409f-d330-4107-891c-ad521f4212a9';
+  let asset = {
+    ...status,
+    managedFiles: 3,
+    encryptedFiles: 3,
+    mode: 'inherit',
+    available: true,
+    remainingFiles: 0,
+    files: ['preview', 'original', 'thumbnail'].map((kind) => ({
+      assetId: id,
+      kind,
+      state: 'encrypted',
+      edited: false,
+    })),
+  };
   const requests = vi.fn((path: string, body: unknown) => {
     if (path.endsWith('/preview')) return estimate;
     if (path.endsWith('/schedule')) asset = { ...asset, mode: 'plaintext', phase: 'scheduled', remainingFiles: 80 };
@@ -94,6 +107,17 @@ test('shows storage state before editing and queues a selected file rule', async
   await button('asset_title').click();
   await expect.element(page.getByRole('dialog', { name: key('asset_title') })).toBeVisible();
   await expect.element(page.getByText(key('all_protected'))).toBeVisible();
+  await expect.element(page.getByText(key('protected_files'))).not.toBeInTheDocument();
+  for (const [kind, path] of [
+    ['original', '/original'],
+    ['preview', '/thumbnail?size=preview'],
+    ['thumbnail', '/thumbnail?size=thumbnail'],
+  ]) {
+    await expect
+      .element(page.getByRole('link', { name: key('file_' + kind) }))
+      .toHaveAttribute('href', expect.stringContaining('/assets/' + id + path));
+  }
+  await expect.element(page.getByText(key('file_state_encrypted')).first()).toBeVisible();
   await expect.element(button('apply_now')).not.toBeInTheDocument();
   await radio('asset_decrypt').click();
   await expect.element(page.getByText(key('will_decrypt'))).toBeVisible();
@@ -104,4 +128,29 @@ test('shows storage state before editing and queues a selected file rule', async
     mode: 'plaintext',
     immediate: false,
   });
+});
+
+test('adds an exception by link then restores the library rule', async () => {
+  const id = '7d97409f-d330-4107-891c-ad521f4212a9';
+  let excluded = false;
+  const requests = vi.fn((path: string, body: unknown) => {
+    if (path.endsWith('/exceptions')) return excluded ? [{ id, name: 'Photo.jpg' }] : [];
+    if (path.endsWith('/preview')) return estimate;
+    if (path.endsWith('/schedule')) excluded = (body as { mode: string }).mode === 'plaintext';
+    return status;
+  });
+  mockInternal(requests);
+  await render(QueryComponentHost, { props: { component: MediaEncryptionSettings, props: {}, client: queryClient } });
+  await page.getByText(key('exceptions'), { exact: true }).click();
+  await expect.element(page.getByText(key('exceptions_empty'))).toBeVisible();
+  await page.getByRole('textbox', { name: key('exception_links') }).fill('https://immich.example/photos/' + id);
+  await expect.element(button('exception_add')).toBeEnabled();
+  await button('exception_add').click();
+  await expect.element(page.getByRole('link', { name: 'Photo.jpg' })).toHaveAttribute('href', '/photos/' + id);
+  await button('exception_restore_named').click();
+  await expect.element(page.getByText(key('exceptions_empty'))).toBeVisible();
+  expect(requests.mock.calls.filter(([path]) => path.endsWith('/schedule'))).toEqual([
+    ['/api/media-encryption/assets/schedule', { assetIds: [id], mode: 'plaintext', immediate: true }],
+    ['/api/media-encryption/assets/schedule', { assetIds: [id], mode: 'inherit', immediate: true }],
+  ]);
 });

@@ -7,6 +7,7 @@
     type EncryptionEstimate,
     type EncryptionRule,
   } from '#lib/queries/media-encryption.query.ts';
+  import { readEncryptionIds as readIds } from '#lib/utils/media-encryption.ts';
   import { Alert, Button } from '@immich/ui';
   import { createQuery } from '@tanstack/svelte-query';
   import { onMount } from 'svelte';
@@ -40,16 +41,6 @@
   let editor: HTMLDivElement;
 
   onMount(() => editor.querySelector<HTMLInputElement>('input:checked')?.focus());
-
-  const readIds = (input: string) => {
-    const ids = input
-      .trim()
-      .split(/[\s,]+/)
-      .filter(Boolean)
-      .map((token) => token.split(/[?#]/)[0].replace(/\/$/, '').split('/').at(-1)?.toLowerCase() ?? '');
-    const invalid = ids.some((id) => !/^[\da-f]{8}(?:-[\da-f]{4}){3}-[\da-f]{12}$/.test(id));
-    return { ids: [...new Set(ids)].sort(), invalid };
-  };
 
   const assetSelection = $derived(readIds(assetLinks));
   const pastedAlbums = $derived(readIds(albumLinks));
