@@ -1,5 +1,5 @@
 import sharp from 'sharp';
-import { VisualEvidenceEngine, cosineSimilarity } from 'src/utils/visual-evidence.js';
+import { VisualEvidenceEngine, cosineSimilarity, readReviewedRegion } from 'src/utils/visual-evidence.js';
 import { objectPixelBounds, parseObjectRegions } from 'src/utils/visual-localizer.js';
 
 const image = () =>
@@ -12,6 +12,16 @@ const encode = async (input: Buffer) => {
   const { channels } = await sharp(input).stats();
   return JSON.stringify([channels[0].mean, channels[2].mean]);
 };
+
+it('ignores a reviewed region for another query, another generation, or invalid coordinates', () => {
+  const generation = 'a'.repeat(64);
+  const value = { generation, query: 'кошка', region: { x: 0.7, y: 0.7, width: 0.2, height: 0.1 } };
+  expect(readReviewedRegion(value, 'собака', generation)).toBeUndefined();
+  expect(readReviewedRegion(value, 'кошка', 'b'.repeat(64))).toBeUndefined();
+  expect(
+    readReviewedRegion({ ...value, region: { ...value.region, width: 0.4 } }, 'кошка', generation),
+  ).toBeUndefined();
+});
 
 describe('VisualEvidenceEngine', () => {
   it('ranks complete object proposals instead of arbitrary grid squares', async () => {

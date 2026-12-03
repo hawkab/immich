@@ -36,7 +36,7 @@ import { applyLockedVisibilityPolicy, collectFilterIds } from 'src/utils/search-
 import { resolveNamedSearch } from 'src/utils/search-intent.js';
 import { searchMatch, type RawSearchMatch } from 'src/utils/search-match.js';
 import { speechQuery } from 'src/utils/transcription.js';
-import { VisualEvidenceEngine } from 'src/utils/visual-evidence.js';
+import { VisualEvidenceEngine, readReviewedRegion, reviewedRegionMetadataKey } from 'src/utils/visual-evidence.js';
 
 @Injectable()
 export class SearchService extends BaseService {
@@ -66,6 +66,11 @@ export class SearchService extends BaseService {
         throw new ConflictException('The current preview is not ready');
       path = preview.path;
     }
+    let reviewedRegion: VisualEvidenceResponseDto['region'] | undefined;
+    if (asset.type === AssetType.Image && dto.localize && dto.query && !dto.queryAssetId) {
+      const metadata = await this.assetRepository.getMetadataByKey(asset.id, reviewedRegionMetadataKey);
+      reviewedRegion = readReviewedRegion(metadata?.value, dto.query, proof.generation);
+    }
     const target = await this.resolveEmbedding(auth, { ...dto, size: 1 }, machineLearning);
     const model = machineLearning.clip.modelName;
     const evidence = await this.visualEvidenceEngine.explain(
@@ -73,7 +78,7 @@ export class SearchService extends BaseService {
       () => (time === undefined ? readFile(path) : this.mediaRepository.extractVideoFrame(path, time)),
       target,
       (image) => this.machineLearningRepository.encodeImageBuffer(image, machineLearning.clip),
-      dto.localize,
+      dto.localize && !reviewedRegion,
     );
     await this.requireAccess({ auth, ids: [dto.assetId], permission: Permission.AssetRead });
     if (dto.queryAssetId) await this.requireAccess({ auth, ids: [dto.queryAssetId], permission: Permission.AssetRead });
@@ -91,6 +96,7 @@ export class SearchService extends BaseService {
       model,
       time,
       ...evidence,
+      ...(reviewedRegion && { region: reviewedRegion, localized: true }),
     };
   }
 

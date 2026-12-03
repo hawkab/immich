@@ -3,6 +3,6 @@ import { queryOptions } from '@tanstack/svelte-query';
 
 export const getVisualEvidenceQuery = (dto: VisualEvidenceDto, revision: string) =>
   queryOptions({
-    queryKey: ['visual-evidence', 'complete-object-v2', dto, revision],
+    queryKey: ['visual-evidence', 'reviewed-region', dto, revision],
     queryFn: ({ signal }) => getVisualEvidence({ visualEvidenceDto: dto }, { signal }),
   });

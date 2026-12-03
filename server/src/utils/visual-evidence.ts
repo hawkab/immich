@@ -1,10 +1,35 @@
 import { LRUMap } from 'mnemonist';
 import sharp from 'sharp';
-import { locateObjectRegions, objectPixelBounds, type VisualRegion } from 'src/utils/visual-localizer.js';
+import z from 'zod';
+import {
+  VisualRegionSchema,
+  locateObjectRegions,
+  objectPixelBounds,
+  type VisualRegion,
+} from 'src/utils/visual-localizer.js';
 
 type Region = VisualRegion;
 type Evidence = { similarity: number; region: Region; localized: boolean };
 const whole: Region = { x: 0, y: 0, width: 1, height: 1 };
+
+export const reviewedRegionMetadataKey = 'org.immich.visual-region-review.v1';
+const ReviewedRegionSchema = z.strictObject({
+  generation: z.string().regex(/^[\da-f]{64}$/),
+  query: z.string().trim().min(1),
+  region: VisualRegionSchema,
+});
+const normalizeQuery = (text: string) => text.trim().normalize('NFC').toLowerCase();
+
+export function readReviewedRegion(value: unknown, query: string, generation: string) {
+  const parsed = ReviewedRegionSchema.safeParse(value);
+  if (
+    parsed.success &&
+    parsed.data.generation === generation &&
+    normalizeQuery(parsed.data.query) === normalizeQuery(query)
+  ) {
+    return parsed.data.region;
+  }
+}
 
 export const cosineSimilarity = (a: string, b: string): number => {
   const x: number[] = JSON.parse(a);

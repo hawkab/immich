@@ -1,7 +1,7 @@
 import { spawn } from 'node:child_process';
 import z from 'zod';
 
-const RegionSchema = z
+export const VisualRegionSchema = z
   .object({
     x: z.number().finite().min(0).max(1),
     y: z.number().finite().min(0).max(1),
@@ -11,11 +11,11 @@ const RegionSchema = z
   .refine(
     (region) => region.x + region.width <= 1 + Number.EPSILON * 4 && region.y + region.height <= 1 + Number.EPSILON * 4,
   );
-export type VisualRegion = z.infer<typeof RegionSchema>;
+export type VisualRegion = z.infer<typeof VisualRegionSchema>;
 
 const ProposalsSchema = z.array(
   z.object({
-    region: RegionSchema,
+    region: VisualRegionSchema,
     confidence: z.number().finite().min(0).max(1),
     classId: z.number().int().nonnegative(),
   }),
@@ -25,7 +25,7 @@ export const parseObjectRegions = (output: string): VisualRegion[] =>
   ProposalsSchema.parse(JSON.parse(output)).map(({ region }) => region);
 
 export const objectPixelBounds = (region: VisualRegion, width: number, height: number) => {
-  RegionSchema.parse(region);
+  VisualRegionSchema.parse(region);
   const left = Math.floor(region.x * width);
   const top = Math.floor(region.y * height);
   const right = Math.min(width, Math.ceil((region.x + region.width) * width));
