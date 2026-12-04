@@ -2,6 +2,7 @@ import { BadRequestException, ForbiddenException, Injectable, UnauthorizedExcept
 import { parseCookie } from 'cookie';
 import { DateTime } from 'luxon';
 import { IncomingHttpHeaders } from 'node:http';
+import { setTimeout as delay } from 'node:timers/promises';
 import { LOGIN_DUMMY_HASH, LOGIN_URL, MOBILE_REDIRECT, SALT_ROUNDS } from 'src/constants.js';
 import { AuthSharedLink, AuthUser, UserAdmin } from 'src/database.js';
 import {
@@ -63,6 +64,7 @@ export class AuthService extends BaseService {
       throw new UnauthorizedException('Password login has been disabled');
     }
 
+    await delay(3000);
     const user = await this.userRepository.getByEmail(dto.email, { withPassword: true });
     // Always run bcrypt so response time is constant regardless of whether the email
     // is registered, preventing timing-based user enumeration.
@@ -376,16 +378,16 @@ export class AuthService extends BaseService {
     }
 
     if (!user.profileImagePath && profile.picture) {
-      await this.syncProfilePicture(user, profile.picture);
+      await this.syncProfilePicture(user, profile.picture, oauth.timeout);
     }
 
     return this.createLoginResponse(user, loginDetails, oauthSid, oauthBearerToken);
   }
 
-  private async syncProfilePicture(user: UserAdmin, url: string) {
+  private async syncProfilePicture(user: UserAdmin, url: string, timeout: number) {
     try {
       const oldPath = user.profileImagePath;
-      const data = await this.oauthRepository.getProfilePicture(url);
+      const data = await this.oauthRepository.getProfilePicture(url, timeout);
 
       const config = await this.getConfig({ withCache: true });
       const profileImagePath = await generateProfileImage(

@@ -1,8 +1,10 @@
 import { BadRequestException, ForbiddenException, UnauthorizedException } from '@nestjs/common';
 import { DateTime } from 'luxon';
+import { setTimeout as delay } from 'node:timers/promises';
 import { SALT_ROUNDS } from 'src/constants.js';
 import { UserAdmin } from 'src/database.js';
 import { AuthDto, SignUpDto } from 'src/dtos/auth.dto.js';
+import { defaults } from 'src/dtos/config.dto.js';
 import { AuthType, Permission } from 'src/enum.js';
 import { AuthService } from 'src/services/auth.service.js';
 import type { UserMetadataItem } from 'src/types.js';
@@ -16,6 +18,11 @@ import { systemConfigStub } from 'test/fixtures/system-config.stub.js';
 import { userStub } from 'test/fixtures/user.stub.js';
 import { newUuid } from 'test/small.factory.js';
 import { ServiceMocks, newTestService } from 'test/utils.js';
+
+vi.mock('node:timers/promises', async (importOriginal) => ({
+  ...(await importOriginal<typeof import('node:timers/promises')>()),
+  setTimeout: vi.fn().mockResolvedValue(undefined),
+}));
 
 const email = 'test@immich.com';
 const loginDetails = {
@@ -51,6 +58,24 @@ describe(AuthService.name, () => {
       mocks.systemMetadata.get.mockResolvedValue(systemConfigStub.disabled);
 
       await expect(sut.login(dto, loginDetails)).rejects.toBeInstanceOf(UnauthorizedException);
+    });
+
+    it('waits three seconds before looking up or verifying credentials', async () => {
+      const elapsed = Promise.withResolvers<void>();
+      const waiting = Promise.withResolvers<void>();
+      vi.mocked(delay).mockImplementationOnce((milliseconds) => {
+        expect(milliseconds).toBe(3000);
+        waiting.resolve();
+        return elapsed.promise;
+      });
+      const login = sut.login(dto, loginDetails);
+      const rejected = expect(login).rejects.toBeInstanceOf(UnauthorizedException);
+      await waiting.promise;
+      expect(mocks.user.getByEmail).not.toHaveBeenCalled();
+      expect(mocks.crypto.compareBcrypt).not.toHaveBeenCalled();
+      elapsed.resolve();
+      await rejected;
+      expect(mocks.crypto.compareBcrypt).toHaveBeenCalledOnce();
     });
 
     it('should check the user exists', async () => {
@@ -1040,7 +1065,7 @@ describe(AuthService.name, () => {
       mocks.oauth.getProfileAndOAuthSid.mockResolvedValue({ rawProfile });
       mocks.user.getByOAuthId.mockResolvedValue(user);
       mocks.crypto.randomUUID.mockReturnValue(fileId);
-      mocks.oauth.getProfilePicture.mockResolvedValue(pictureBytes.buffer);
+      mocks.oauth.getProfilePicture.mockResolvedValue(Buffer.from(pictureBytes));
       mocks.user.update.mockResolvedValue(user);
       mocks.session.create.mockResolvedValue(SessionFactory.create());
 
@@ -1054,7 +1079,7 @@ describe(AuthService.name, () => {
         profileImagePath: expect.stringContaining(`/data/profile/${user.id}/${fileId}.webp`),
         profileChangedAt: expect.any(Date),
       });
-      expect(mocks.oauth.getProfilePicture).toHaveBeenCalledWith(rawProfile.picture);
+      expect(mocks.oauth.getProfilePicture).toHaveBeenCalledWith(rawProfile.picture, defaults.oauth.timeout);
       expect(mocks.media.decodeImage).toHaveBeenCalledWith(
         Buffer.from(pictureBytes.buffer, pictureBytes.byteOffset, pictureBytes.byteLength),
         expect.objectContaining({ processInvalidImages: false }),
@@ -1073,7 +1098,7 @@ describe(AuthService.name, () => {
       mocks.systemMetadata.get.mockResolvedValue(systemConfigStub.oauthEnabled);
       mocks.oauth.getProfileAndOAuthSid.mockResolvedValue({ rawProfile });
       mocks.user.getByOAuthId.mockResolvedValue(user);
-      mocks.oauth.getProfilePicture.mockResolvedValue(new Uint8Array([1, 2, 3, 4, 5]).buffer);
+      mocks.oauth.getProfilePicture.mockResolvedValue(Buffer.from([1, 2, 3, 4, 5]));
       mocks.media.generateThumbnail.mockRejectedValue(new Error('not an image'));
       mocks.session.create.mockResolvedValue(SessionFactory.create());
 

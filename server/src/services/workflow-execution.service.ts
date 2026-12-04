@@ -98,7 +98,7 @@ export class WorkflowExecutionService extends BaseService {
         throw new Error('Hostname did not match any listed in methods[].allowedHosts in the plugin manifest');
       }
 
-      const res = await fetch(...args);
+      const res = await fetch(args[0], { ...args[1], redirect: 'error' });
 
       return {
         ok: res.ok,

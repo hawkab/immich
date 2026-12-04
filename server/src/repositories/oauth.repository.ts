@@ -18,6 +18,7 @@ import {
 import { SystemConfig } from 'src/dtos/config.dto.js';
 import { OAuthTokenEndpointAuthMethod } from 'src/enum.js';
 import { LoggingRepository } from 'src/repositories/logging.repository.js';
+import { fetchOAuthAvatar } from 'src/utils/oauth-avatar.js';
 
 export type OAuthConfig = Pick<
   SystemConfig['oauth'],
@@ -135,13 +136,8 @@ export class OAuthRepository {
     }
   }
 
-  async getProfilePicture(url: string) {
-    const response = await fetch(url);
-    if (!response.ok) {
-      throw new Error(`Failed to fetch picture: ${response.statusText}`);
-    }
-
-    return response.arrayBuffer();
+  getProfilePicture(url: string, timeout: number) {
+    return fetchOAuthAvatar(url, timeout);
   }
 
   private jwksClients: Map<string, JWTVerifyGetKey> = new Map(); // useful for caching and performance
